@@ -60,7 +60,7 @@ pub struct X25519KeyPair {
 impl X25519KeyPair {
     /// Generate a new random X25519 key pair.
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = StaticSecret::random();
         let public = X25519PublicKey::from(&secret);
         Self { secret, public }
     }
@@ -141,7 +141,7 @@ pub fn x25519_ephemeral_agree(peer_public: &[u8]) -> CryptoResult<([u8; 32], Zer
     let mut bytes = [0u8; 32];
     bytes.copy_from_slice(peer_public);
 
-    let secret = EphemeralSecret::random_from_rng(OsRng);
+    let secret = EphemeralSecret::random();
     let public = X25519PublicKey::from(&secret);
     let peer_key = X25519PublicKey::from(bytes);
     let shared = secret.diffie_hellman(&peer_key);

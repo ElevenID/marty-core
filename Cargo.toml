@@ -62,8 +62,8 @@ cipher = { version = "0.4", features = ["block-padding"] }
 ssi-crypto = { version = "0.2.1", default-features = false }
 
 # Ed25519 and X25519
-ed25519-dalek = { version = "2.1", default-features = false, features = ["std", "zeroize"] }
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 
 # Ed448 (for eMRTD Active Authentication)
 # Marty implements the public verification equation over the backend's public
