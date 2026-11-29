@@ -94,7 +94,7 @@ regex = { version = "1", default-features = false }
 flate2 = "1.0"
 image = { version = "0.25", default-features = false }
 time = "0.3"
-url = "2.5"
+url = "2.5.9"
 
 # Async runtime
 tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
