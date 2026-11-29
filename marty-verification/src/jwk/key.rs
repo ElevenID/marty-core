@@ -763,10 +763,9 @@ pub fn generate_ec_p256() -> VerificationResult<Jwk> {
 /// Generate a new X25519 JWK.
 #[cfg(test)]
 pub fn generate_x25519() -> VerificationResult<Jwk> {
-    use rand::rngs::OsRng;
     use x25519_dalek::{PublicKey, StaticSecret};
 
-    let secret = StaticSecret::random_from_rng(OsRng);
+    let secret = StaticSecret::random();
     let public = PublicKey::from(&secret);
 
     Ok(Jwk {

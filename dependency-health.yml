@@ -1,5 +1,17 @@
 version: 1
 dependencies:
+  - package: Dalek curve and signature stack
+    ecosystem: rust
+    owner: ElevenID
+    upstream: https://github.com/dalek-cryptography/curve25519-dalek
+    current: "curve25519-dalek 5.1.0 / ed25519-dalek 3.0.0 / x25519-dalek 3.0.0"
+    target: patched Dalek releases
+    status: maintained
+    decision: retain
+    advisories: [RUSTSEC-2026-0620]
+    tracking-issue: https://github.com/ElevenID/marty-core/issues/361
+    review-after: 2026-12-06
+    rationale: "The Core candidate lock selects only the patched Curve25519 5.1.0. SSI candidate 21696b2e9933fcbba04331e6bb1509e01a25fb7b and SD-JWT candidate 929877e0671cd81f383a9698be6966ad791e6e83 migrate their Ed25519 edges to 3.0.0. Core leaves Ed25519 defaults disabled and retains zeroization. X25519 system randomness is selected by the ECDH feature. Marty UI and downstream qualification are tracked separately at https://github.com/ElevenID/marty-ui/pull/2127."
   - package: RustCrypto certificate and signature ecosystem
     ecosystem: rust
     owner: ElevenID
