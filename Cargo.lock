@@ -1511,30 +1511,15 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "4.1.3"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "curve25519-dalek-derive",
- "digest 0.10.7",
- "fiat-crypto 0.2.9",
- "rustc_version",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "curve25519-dalek"
-version = "5.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
  "curve25519-dalek-derive",
- "fiat-crypto 0.3.0",
+ "digest 0.11.3",
+ "fiat-crypto",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -1789,7 +1774,7 @@ dependencies = [
 [[package]]
 name = "did-ethr"
 version = "0.5.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "hex",
  "iref",
@@ -1804,7 +1789,7 @@ dependencies = [
 [[package]]
 name = "did-ion"
 version = "0.6.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "iref",
@@ -1824,7 +1809,7 @@ dependencies = [
 [[package]]
 name = "did-jwk"
 version = "0.4.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "iref",
@@ -1842,7 +1827,7 @@ dependencies = [
 [[package]]
 name = "did-method-key"
 version = "0.5.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "bs58 0.4.0",
  "iref",
@@ -1861,7 +1846,7 @@ dependencies = [
 [[package]]
 name = "did-pkh"
 version = "0.5.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "bech32",
@@ -1881,7 +1866,7 @@ dependencies = [
 [[package]]
 name = "did-tz"
 version = "0.5.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "bs58 0.4.0",
@@ -1903,7 +1888,7 @@ dependencies = [
 [[package]]
 name = "did-web"
 version = "0.5.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "http",
  "iref",
@@ -1992,7 +1977,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "ecdsa"
 version = "0.17.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "crypto-bigint",
  "der 0.8.2",
@@ -2007,24 +1992,22 @@ dependencies = [
 
 [[package]]
 name = "ed25519"
-version = "2.2.3"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
+checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
- "pkcs8 0.10.2",
- "signature 2.2.0",
+ "signature 3.0.0",
 ]
 
 [[package]]
 name = "ed25519-dalek"
-version = "2.2.0"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
+checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek",
  "ed25519",
- "serde",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "subtle",
  "zeroize",
 ]
@@ -2300,12 +2283,6 @@ dependencies = [
 
 [[package]]
 name = "fiat-crypto"
-version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
-
-[[package]]
-name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
@@ -2377,9 +2354,9 @@ checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -2823,22 +2800,6 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-rustls",
- "tower-service",
-]
-
-[[package]]
-name = "hyper-tls"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
-dependencies = [
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
- "native-tls",
- "tokio",
- "tokio-native-tls",
  "tower-service",
 ]
 
@@ -4173,7 +4134,7 @@ dependencies = [
  "ciborium",
  "coset",
  "criterion",
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek",
  "ed25519-dalek",
  "isomdl",
  "jsonwebtoken",
@@ -4991,7 +4952,7 @@ checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
 dependencies = [
  "ecdsa",
  "elliptic-curve 0.14.1",
- "fiat-crypto 0.3.0",
+ "fiat-crypto",
  "primefield",
  "primeorder",
  "serdect",
@@ -5891,11 +5852,9 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-rustls",
- "hyper-tls",
  "hyper-util",
  "js-sys",
  "log",
- "native-tls",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -5907,7 +5866,6 @@ dependencies = [
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
- "tokio-native-tls",
  "tokio-rustls",
  "tokio-util",
  "tower",
@@ -6196,11 +6154,11 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sd-jwt-rs"
 version = "0.8.0"
-source = "git+https://github.com/ElevenID/sd-jwt-rust?rev=9fc75ab0befe6b7f80987acd8b740baead40ee76#9fc75ab0befe6b7f80987acd8b740baead40ee76"
+source = "git+https://github.com/ElevenID/sd-jwt-rust?rev=dc4c70aff0e703e1dd16d4f44425965f0f53be17#dc4c70aff0e703e1dd16d4f44425965f0f53be17"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek",
  "ecdsa",
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -6750,7 +6708,7 @@ dependencies = [
 [[package]]
 name = "ssi-caips"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "bs58 0.4.0",
  "linked-data",
@@ -6763,7 +6721,7 @@ dependencies = [
 [[package]]
 name = "ssi-claims"
 version = "0.7.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "educe 0.4.23",
  "iref",
@@ -6795,7 +6753,7 @@ dependencies = [
 [[package]]
 name = "ssi-claims-core"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "chrono",
  "educe 0.4.23",
@@ -6810,12 +6768,12 @@ dependencies = [
 [[package]]
 name = "ssi-contexts"
 version = "0.1.10"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[package]]
 name = "ssi-core"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "pin-project",
@@ -6826,7 +6784,7 @@ dependencies = [
 [[package]]
 name = "ssi-cose"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "ciborium",
  "coset",
@@ -6839,7 +6797,7 @@ dependencies = [
 [[package]]
 name = "ssi-crypto"
 version = "0.2.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "bs58 0.4.0",
@@ -6862,7 +6820,7 @@ dependencies = [
 [[package]]
 name = "ssi-data-integrity"
 version = "0.4.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "chrono",
  "iref",
@@ -6890,7 +6848,7 @@ dependencies = [
 [[package]]
 name = "ssi-data-integrity-core"
 version = "0.5.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6926,7 +6884,7 @@ dependencies = [
 [[package]]
 name = "ssi-data-integrity-suites"
 version = "0.4.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6975,7 +6933,7 @@ dependencies = [
 [[package]]
 name = "ssi-di-sd-primitives"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "digest 0.10.7",
@@ -6997,7 +6955,7 @@ dependencies = [
 [[package]]
 name = "ssi-dids"
 version = "0.5.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "did-ethr",
  "did-ion",
@@ -7014,7 +6972,7 @@ dependencies = [
 [[package]]
 name = "ssi-dids-core"
 version = "0.3.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "iref",
@@ -7038,7 +6996,7 @@ dependencies = [
 [[package]]
 name = "ssi-eip712"
 version = "0.1.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "hex",
  "indexmap 2.14.0",
@@ -7056,7 +7014,7 @@ dependencies = [
 [[package]]
 name = "ssi-json-ld"
 version = "0.3.3"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "combination",
  "iref",
@@ -7074,7 +7032,7 @@ dependencies = [
 [[package]]
 name = "ssi-jwk"
 version = "0.4.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "blake2b_simd",
@@ -7104,7 +7062,7 @@ dependencies = [
 [[package]]
 name = "ssi-jws"
 version = "0.5.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -7127,7 +7085,7 @@ dependencies = [
 [[package]]
 name = "ssi-jwt"
 version = "0.6.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7149,7 +7107,7 @@ dependencies = [
 [[package]]
 name = "ssi-multicodec"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "csv",
  "ed25519-dalek",
@@ -7163,7 +7121,7 @@ dependencies = [
 [[package]]
 name = "ssi-rdf"
 version = "0.1.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "combination",
  "indexmap 2.14.0",
@@ -7177,7 +7135,7 @@ dependencies = [
 [[package]]
 name = "ssi-sd-jwt"
 version = "0.6.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "indexmap 2.14.0",
@@ -7196,7 +7154,7 @@ dependencies = [
 [[package]]
 name = "ssi-security"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "iref",
  "linked-data",
@@ -7209,7 +7167,7 @@ dependencies = [
 [[package]]
 name = "ssi-vc"
 version = "0.9.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "bitvec 0.20.4",
@@ -7239,7 +7197,7 @@ dependencies = [
 [[package]]
 name = "ssi-vc-jose-cose"
 version = "0.7.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "base64 0.22.1",
  "ciborium",
@@ -7259,7 +7217,7 @@ dependencies = [
 [[package]]
 name = "ssi-verification-methods"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "async-trait",
  "derivative",
@@ -7292,7 +7250,7 @@ dependencies = [
 [[package]]
 name = "ssi-verification-methods-core"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 dependencies = [
  "bs58 0.4.0",
  "educe 0.4.23",
@@ -7732,16 +7690,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokio-native-tls"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbae76ab933c85776efabc971569dd6119c580d8f5d448769dec1764bf796ef2"
-dependencies = [
- "native-tls",
- "tokio",
-]
-
-[[package]]
 name = "tokio-rustls"
 version = "0.26.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8108,9 +8056,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -8630,13 +8578,13 @@ dependencies = [
 
 [[package]]
 name = "x25519-dalek"
-version = "2.0.1"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
- "curve25519-dalek 4.1.3",
- "rand_core 0.6.4",
- "serde",
+ "curve25519-dalek",
+ "getrandom 0.4.3",
+ "rand_core 0.10.1",
  "zeroize",
 ]
 
@@ -9022,39 +8970,39 @@ dependencies = [
 [[patch.unused]]
 name = "ssi"
 version = "0.16.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[patch.unused]]
 name = "ssi-bbs"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[patch.unused]]
 name = "ssi-did-test"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[patch.unused]]
 name = "ssi-ssh"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[patch.unused]]
 name = "ssi-status"
 version = "0.8.1"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[patch.unused]]
 name = "ssi-tzkey"
 version = "0.4.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[patch.unused]]
 name = "ssi-ucan"
 version = "0.5.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
 
 [[patch.unused]]
 name = "ssi-zcap-ld"
 version = "0.8.0"
-source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8b546ef5dbcd6e806ec1c26a0c05296515798429#8b546ef5dbcd6e806ec1c26a0c05296515798429"
+source = "git+https://github.com/ElevenID/ssi-elevenid?rev=b1782727dff91f659622ebf1c45f582b72ff3840#b1782727dff91f659622ebf1c45f582b72ff3840"
