@@ -223,13 +223,9 @@ fn direct_formatter_rejects_conflicting_subject_alias_before_signing() {
     };
     // A future credential start is valid preparation input; admission checks
     // its aliases without conflating issuance with verifier evaluation time.
-    let timing = JwtVcProfileTiming::new(
-        1_700_000_000,
-        1_700_003_600,
-        chrono::DateTime::from_timestamp(1_700_000_100, 0).unwrap(),
-        None,
-    )
-    .unwrap();
+    let timing =
+        JwtVcProfileTiming::from_unix_seconds(1_700_000_000, 1_700_003_600, 1_700_000_100, None)
+            .unwrap();
     let profile = JwtVcPreparationProfile::DirectVc2Jose(timing);
     let options = JwtVcPreparationOptions {
         credential_subject: Some(json!({"id":"did:example:other"})),
@@ -245,6 +241,8 @@ fn direct_formatter_rejects_conflicting_subject_alias_before_signing() {
     let prepared = prepare_jwt_vc_with_profile(&signer, &claims, options, profile).unwrap();
     let payload = segment(prepared.signing_input(), 1);
     assert_eq!(payload["sub"], payload["credentialSubject"]["id"]);
+    assert_eq!(payload["iat"], 1_700_000_000);
+    assert_eq!(payload["validFrom"], "2023-11-14T22:15:00Z");
 }
 
 #[test]
