@@ -22,6 +22,7 @@ CONSUMERS = {
     "ElevenID/marty-core", "ElevenID/marty-ui",
     "ElevenID/marty-verifier", "ElevenID/marty-credentials",
 }
+APPLICATION_REPOSITORY_ID = 1140864197
 PRIVATE_FORKS = {
     "elevenid/isomdl-elevenid", "elevenid/ssi-elevenid", "elevenid/sd-jwt-rust",
 }
@@ -37,9 +38,19 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def renamed_application(env: dict[str, str], event: dict) -> bool:
+    return (
+        env.get("GITHUB_REPOSITORY") == "ElevenID/application"
+        and "ElevenID/marty-ui" in CONSUMERS
+        and env.get("GITHUB_REPOSITORY_ID") == str(APPLICATION_REPOSITORY_ID)
+        and event.get("repository", {}).get("id") == APPLICATION_REPOSITORY_ID
+    )
+
+
 def validate_context(env: dict[str, str], event: dict) -> None:
     repository = env.get("GITHUB_REPOSITORY", "")
-    require(env.get("GITHUB_ACTIONS") == "true" and repository in CONSUMERS,
+    require(env.get("GITHUB_ACTIONS") == "true"
+            and (repository in CONSUMERS or renamed_application(env, event)),
             "Private fork access is limited to the four ElevenID consumer workflows")
     require(event.get("repository", {}).get("full_name") == repository,
             "The event repository does not match this consumer")
