@@ -155,6 +155,27 @@ impl JwtVcProfileTiming {
         Ok(timing)
     }
 
+    /// Construct the same timing contract from whole Unix seconds.
+    ///
+    /// Returns an error for unrepresentable timestamps and invalid intervals.
+    pub fn from_unix_seconds(
+        signature_issued_at: i64,
+        signature_expires_at: i64,
+        credential_valid_from: i64,
+        credential_valid_until: Option<i64>,
+    ) -> Oid4vciResult<Self> {
+        let credential_time = |seconds| {
+            DateTime::from_timestamp(seconds, 0)
+                .ok_or_else(|| profile_error("credential validity timestamp is out of range"))
+        };
+        Self::new(
+            signature_issued_at,
+            signature_expires_at,
+            credential_time(credential_valid_from)?,
+            credential_valid_until.map(credential_time).transpose()?,
+        )
+    }
+
     pub const fn signature_issued_at(self) -> i64 {
         self.signature_issued_at
     }
@@ -745,6 +766,43 @@ mod tests {
         );
         assert!(JwtVcProfileTiming::new(100, 100, from, None).is_err());
         assert!(JwtVcProfileTiming::new(100, 200, until, Some(from)).is_err());
+    }
+
+    #[test]
+    fn unix_seconds_constructor_preserves_timing_and_serialization() {
+        let from = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let until = from + chrono::Duration::days(365);
+        for expiry in [None, Some(until)] {
+            let typed =
+                JwtVcProfileTiming::new(1_700_000_100, 1_700_003_700, from, expiry).unwrap();
+            let epoch = JwtVcProfileTiming::from_unix_seconds(
+                1_700_000_100,
+                1_700_003_700,
+                from.timestamp(),
+                expiry.map(|instant| instant.timestamp()),
+            )
+            .unwrap();
+            assert_eq!(typed, epoch);
+            assert_eq!(
+                serde_json::to_value(typed).unwrap(),
+                serde_json::to_value(epoch).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn unix_seconds_constructor_rejects_invalid_timestamps_and_intervals() {
+        for (issued, expires, from, until) in [
+            (-1, 100, 1, None),
+            (100, 100, 1, None),
+            (100, i64::MAX, 1, None),
+            (100, 200, i64::MIN, None),
+            (100, 200, 1, Some(i64::MAX)),
+            (100, 200, 1, Some(1)),
+            (100, 200, 1, Some(0)),
+        ] {
+            assert!(JwtVcProfileTiming::from_unix_seconds(issued, expires, from, until).is_err());
+        }
     }
 
     #[test]

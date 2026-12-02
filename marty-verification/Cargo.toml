@@ -107,7 +107,7 @@ tracing-error = { workspace = true }
 regex = { workspace = true, features = ["std"] }
 cedar-policy = { version = "=4.14.0", default-features = false }
 # Keep the published 2.0 floor for downstream consumers.
-url = "2"
+url = "2.5.9"
 
 # Time
 chrono = { workspace = true }
