@@ -831,14 +831,14 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         job_end = workflow.index("\n  ci-gate:", job_start)
         job = workflow[job_start:job_end]
         mutations = (
-            job.replace("    runs-on: ubuntu-latest", "    runs-on: self-hosted"),
+            job.replace("    runs-on: ubuntu-24.04", "    runs-on: self-hosted"),
             job.replace(
-                "    runs-on: ubuntu-latest",
-                "    runs-on: ubuntu-latest\n    container: attacker/image:latest",
+                "    runs-on: ubuntu-24.04",
+                "    runs-on: ubuntu-24.04\n    container: attacker/image:latest",
             ),
             job.replace(
-                "    runs-on: ubuntu-latest",
-                "    runs-on: ubuntu-latest\n    services:\n      helper:\n"
+                "    runs-on: ubuntu-24.04",
+                "    runs-on: ubuntu-24.04\n    services:\n      helper:\n"
                 "        image: attacker/image:latest",
             ),
         )
@@ -985,7 +985,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        mutated = workflow + "\njobs:\n  replacement:\n    runs-on: ubuntu-latest\n"
+        mutated = workflow + "\njobs:\n  replacement:\n    runs-on: ubuntu-24.04\n"
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("forbid root mappings" in error for error in errors))
 
@@ -1009,7 +1009,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        mutated = workflow + "\n  \"oid4vci-wasm-security\":\n    runs-on: ubuntu-latest\n"
+        mutated = workflow + "\n  \"oid4vci-wasm-security\":\n    runs-on: ubuntu-24.04\n"
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("canonical plain block keys" in error for error in errors))
 
@@ -1019,7 +1019,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         )
         mutated = (
             workflow
-            + "\n  ? crypto-wasm-security\n  :\n    runs-on: ubuntu-latest\n"
+            + "\n  ? crypto-wasm-security\n  :\n    runs-on: ubuntu-24.04\n"
         )
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("canonical plain block keys" in error for error in errors))
@@ -1028,7 +1028,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        mutated = workflow + "\n  crypto-wasm-security:\n    runs-on: ubuntu-latest\n"
+        mutated = workflow + "\n  crypto-wasm-security:\n    runs-on: ubuntu-24.04\n"
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("must appear exactly once" in error for error in errors))
 

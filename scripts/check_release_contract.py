@@ -368,20 +368,20 @@ WASM_SECURITY_ACTION_STEPS = (
 WASM_SECURITY_JOB_PREAMBLES = {
     "oid4vci-wasm-security": """  oid4vci-wasm-security:
     name: OID4VCI WASM Security
-    runs-on: ubuntu-latest""",
+    runs-on: ubuntu-24.04""",
     "crypto-wasm-security": """  crypto-wasm-security:
     name: Crypto WASM Security
-    runs-on: ubuntu-latest""",
+    runs-on: ubuntu-24.04""",
 }
 WASM_SECURITY_JOB_PROPERTIES = {
     "oid4vci-wasm-security": (
         "name: OID4VCI WASM Security",
-        "runs-on: ubuntu-latest",
+        "runs-on: ubuntu-24.04",
         "steps:",
     ),
     "crypto-wasm-security": (
         "name: Crypto WASM Security",
-        "runs-on: ubuntu-latest",
+        "runs-on: ubuntu-24.04",
         "steps:",
     ),
 }
@@ -407,9 +407,9 @@ WASM_SECURITY_TEST_STEPS = {
           cargo test --locked -p marty-crypto --target wasm32-unknown-unknown --no-default-features --features kdf,symmetric --test wasm_key_derivation -- --nocapture""",
     ),
 }
-CI_GATE_SHA256 = "1c8a43312aa7cc5040d2345bf15ce10354cc184272f9a777a804971f3c4a01fd"
+CI_GATE_SHA256 = "d945726456699bb4f2ae7fd8ca725c30c8a2f6f9e97f2577c7f2f64b224ad6f8"
 ZKP_NATIVE_SECURITY_JOB_SHA256 = (
-    "bec3759e6ec83ade026a5ba081fd7f634900d7c469fa8d56597d1d9e784e1bbc"
+    "6d6d044991a8e3c2fa3174b63a5fdbf05497c6d7b23e391613b24ed71a41a320"
 )
 WASM_SECURITY_WORKFLOW_ENV = """env:
   CARGO_TERM_COLOR: always
