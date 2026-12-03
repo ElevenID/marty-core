@@ -49,6 +49,33 @@ def release_condition(block: str, statuses: dict[str, str], private: bool, cance
 
 
 class PrivateForkWorkflowTests(unittest.TestCase):
+    def test_merge_queue_uses_linux_and_exact_release_dispatch_keeps_native_checks(self):
+        ci = jobs("ci.yml")
+        expected = {
+            "platform-tests": ["ubuntu-24.04", "macos-latest", "windows-latest"],
+            "python-tests": ["ubuntu-24.04", "windows-latest"],
+        }
+        for name, native_systems in expected.items():
+            with self.subTest(job=name):
+                job = ci[name]
+                self.assertIn("if: github.event_name != 'pull_request'", job)
+                native = json.dumps(native_systems, separators=(",", ":"))
+                self.assertIn(
+                    "os: ${{ fromJSON(github.event_name == 'merge_group' && "
+                    f"'[\"ubuntu-24.04\"]' || '{native}') }}}}",
+                    job,
+                )
+                self.assertIn(f"- {name}\n", ci["ci-gate"])
+        policy = json.loads((ROOT / ".github/stable-tag-policy.json").read_text())
+        self.assertIn(
+            {"path": ".github/workflows/ci.yml", "event": "workflow_dispatch"},
+            policy["required_workflows"],
+        )
+        self.assertNotIn(
+            {"path": ".github/workflows/ci.yml", "event": "merge_group"},
+            policy["required_workflows"],
+        )
+
     def test_all_source_readers_are_fetch_only_after_credential_free_check(self):
         for file, expected_jobs in FETCH_JOBS.items():
             observed = set()

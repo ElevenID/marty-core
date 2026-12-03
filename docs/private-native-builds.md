@@ -45,10 +45,12 @@ establish push-check eligibility. The original PR and normal merge queue remain
 subject to GitHub accepting the required checks, reviews, and queue admission.
 
 Merge-group runs must match GitHub's generated queue ref, exact group SHA, and
-default-branch base. The existing required reviews, native checks, and queue
-admission policy remain in force. Scheduled and repository-dispatch runs use
-the default branch. Unsupported event types, including `pull_request_target`,
-are rejected.
+default-branch base. They run the Linux AMD64 server qualification on Ubuntu
+24.04. The exact-main CI dispatch required before a stable tag and the
+`reviewed/**` push runs exercise the full native matrix. The required reviews
+and queue admission policy remain in force. Scheduled and repository-dispatch
+runs use the default branch. Unsupported event types, including
+`pull_request_target`, are rejected.
 
 Anyone permitted to change and run an internal workflow can access its fetched
 dependencies, even after the credential has been removed. Grant that authority
