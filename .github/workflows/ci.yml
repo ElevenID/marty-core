@@ -608,19 +608,38 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: marty-biometrics/pyproject.toml
-      - name: Cache security tools
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/bin/cargo-audit
-            ~/.cargo/bin/cargo-deny
-          key: ${{ runner.os }}-cargo-security-tools-v1
-      - name: Install security tools
+      - name: Install checksum-pinned Linux audit tools
+        shell: bash
         run: |
-          command -v cargo-audit >/dev/null || cargo install cargo-audit --locked
-          command -v cargo-deny >/dev/null || cargo install cargo-deny --locked
-          python -m pip install --disable-pip-version-check 'bandit[toml]' safety
+          set -euo pipefail
+          [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]]
+          scratch=$(mktemp -d "$RUNNER_TEMP/core-audit-install.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          tools_dir="$RUNNER_TEMP/marty-audit-tools"
+          mkdir -p "$tools_dir"
+
+          install_tool() {
+            local url="$1" digest="$2" member="$3"
+            local tool="${member##*/}"
+            curl --fail --silent --show-error --location --proto '=https' \
+              --retry 3 --max-time 60 --output "$scratch/archive" "$url"
+            printf '%s  %s\n' "$digest" "$scratch/archive" | sha256sum --check --status
+            tar --extract --to-stdout --file "$scratch/archive" -- "$member" > "$scratch/$tool"
+            install -m 0755 "$scratch/$tool" "$tools_dir/$tool"
+          }
+
+          install_tool \
+            'https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz' \
+            4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811 \
+            'cargo-audit-x86_64-unknown-linux-musl-v0.23.0/cargo-audit'
+          install_tool \
+            'https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz' \
+            f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c \
+            'cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny'
+
+          printf '%s\n' "$tools_dir" >> "$GITHUB_PATH"
+      - name: Install Python security tools
+        run: python -m pip install --disable-pip-version-check 'bandit[toml]' safety
       - name: Run cargo-audit
         continue-on-error: true
         run: cargo audit
