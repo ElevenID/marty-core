@@ -48,6 +48,15 @@ run_check() {
     fi
 }
 
+# Protected CI runs these exact package/feature cases in the required Feature Matrix.
+run_check_in_feature_matrix() {
+    if [[ "${MATRIX_FEATURES_COVERED:-0}" == "1" ]]; then
+        info "Covered by CI Feature Matrix: $1"
+        return
+    fi
+    run_check "$@"
+}
+
 # run_check_xfail: expect the command to fail (non-zero exit).
 run_check_xfail() {
     local label="$1"
@@ -93,7 +102,7 @@ run_check \
     "marty-crypto: symmetric + kdf" \
     cargo test -p marty-crypto --no-default-features --features symmetric,kdf
 
-run_check \
+run_check_in_feature_matrix \
     "marty-crypto: default features" \
     cargo test -p marty-crypto
 
@@ -105,7 +114,7 @@ run_check \
     "marty-crypto: CRL verification without builders" \
     cargo check -p marty-crypto --no-default-features --features crl
 
-run_check \
+run_check_in_feature_matrix \
     "marty-crypto: non-publishable local fixture support" \
     cargo test -p marty-crypto-test-support
 
@@ -130,7 +139,7 @@ run_check \
     "marty-verification: iaca + csca together" \
     cargo check -p marty-verification --no-default-features --features iaca,csca
 
-run_check \
+run_check_in_feature_matrix \
     "marty-verification: default features" \
     cargo build -p marty-verification
 
@@ -156,11 +165,11 @@ run_check \
 # =============================================================================
 info "── marty-oid4vci ──"
 
-run_check \
+run_check_in_feature_matrix \
     "marty-oid4vci: issuer role alone" \
     cargo check -p marty-oid4vci --no-default-features --features issuer
 
-run_check \
+run_check_in_feature_matrix \
     "marty-oid4vci: verifier role alone" \
     cargo check -p marty-oid4vci --no-default-features --features verifier
 
@@ -224,7 +233,7 @@ run_check \
 # =============================================================================
 info "── marty-bindings ──"
 
-run_check \
+run_check_in_feature_matrix \
     "marty-bindings: default features" \
     cargo check -p marty-bindings
 
