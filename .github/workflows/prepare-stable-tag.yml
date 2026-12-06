@@ -23,7 +23,7 @@ permissions: {}
 jobs:
   prepare-stable-tag:
     name: Validate exact main and create annotated tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       actions: write
       contents: write

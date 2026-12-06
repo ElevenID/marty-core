@@ -1,6 +1,6 @@
 # Marty headless offline verifier
 
-This Ubuntu 24.04 amd64 command line program verifies Open Badges 3 credentials
+This Ubuntu 26.04 AMD64 command line program verifies Open Badges 3 credentials
 without a Marty server, database, Redis, issuer key, or Canvas installation.
 It uses the same `marty-verification` Rust proof, issuer authorization, and
 status kernel as other Marty consumers. This is a **preview** profile; it is

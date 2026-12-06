@@ -68,7 +68,7 @@ class PreflightPolicyTests(unittest.TestCase):
         event_guard = "if: github.event_name != 'pull_request'"
         for job in (matrix, combinations):
             self.assertIn(event_guard, job)
-            self.assertIn("runs-on: ubuntu-24.04", job)
+            self.assertIn("runs-on: ubuntu-26.04", job)
         self.assertIn('MATRIX_FEATURES_COVERED: "1"', combinations)
         script = (WORKFLOW.parents[2] / "scripts/test-feature-combinations.sh").read_text()
         skipped = re.findall(

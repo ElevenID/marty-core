@@ -31,7 +31,7 @@ env:
 jobs:
   preflight:
     name: Fast Rust Preflight
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       USE_ZK_MOCK: "1"
     steps:
@@ -97,7 +97,7 @@ jobs:
 
   kms-role-graphs:
     name: KMS Role and Public-Key Graphs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       USE_ZK_MOCK: "1"
     steps:
@@ -199,7 +199,7 @@ jobs:
 
   rust-lint-compat:
     name: Rust Lint and Compatibility
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       USE_ZK_MOCK: "1"
     steps:
@@ -282,7 +282,7 @@ jobs:
   affected-tests:
     name: Affected Rust Tests
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       # One trusted writer per PR avoids duplicate uploads from parallel lanes.
       SCCACHE_GHA_RW_MODE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && 'READ_WRITE' || 'READ_ONLY' }}
@@ -371,7 +371,7 @@ jobs:
 
   zkp-native-security:
     name: Native ZKP Security Boundary
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -468,7 +468,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-26.04"]' || '["ubuntu-26.04","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -571,7 +571,7 @@ jobs:
   security:
     name: Rust and Python Security
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -657,7 +657,7 @@ jobs:
   feature-matrix:
     name: Feature Matrix (${{ matrix.shard }})
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -796,7 +796,7 @@ jobs:
   feature-combinations:
     name: Feature Combinations
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       MATRIX_CARGO_TARGET_DIR: target/feature-matrix
       MATRIX_FEATURES_COVERED: "1"
@@ -842,7 +842,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-26.04"]' || '["ubuntu-26.04","windows-latest"]') }}
     defaults:
       run:
         working-directory: marty-biometrics
@@ -921,7 +921,7 @@ jobs:
   python-conformance:
     name: Python and Rust Conformance
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -980,7 +980,7 @@ jobs:
   wasm-tests:
     name: WASM Tests
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: marty-biometrics
@@ -1025,7 +1025,7 @@ jobs:
 
   oid4vci-wasm-security:
     name: OID4VCI WASM Security
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1080,7 +1080,7 @@ jobs:
 
   crypto-wasm-security:
     name: Crypto WASM Security
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1142,7 +1142,7 @@ jobs:
       - wasm-tests
       - oid4vci-wasm-security
       - crypto-wasm-security
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
