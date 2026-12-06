@@ -468,7 +468,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-26.04"]' || '["ubuntu-26.04","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["ubuntu-26.04"]' || '["ubuntu-26.04","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -842,7 +842,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-26.04"]' || '["ubuntu-26.04","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["ubuntu-26.04"]' || '["ubuntu-26.04","windows-latest"]') }}
     defaults:
       run:
         working-directory: marty-biometrics
