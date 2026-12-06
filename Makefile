@@ -123,13 +123,13 @@ docker-build:
 
 # Build specific target
 docker-build-rust:
-	docker build --target rust-dev -t marty-dev:rust -f docker/Dockerfile.dev .
+	docker build --platform=linux/amd64 --target rust-dev -t marty-dev:rust -f docker/Dockerfile.dev .
 
 docker-build-python:
-	docker build --target python-dev -t marty-dev:python -f docker/Dockerfile.dev .
+	docker build --platform=linux/amd64 --target python-dev -t marty-dev:python -f docker/Dockerfile.dev .
 
 docker-build-full:
-	docker build --target full-dev -t marty-dev:full -f docker/Dockerfile.dev .
+	docker build --platform=linux/amd64 --target full-dev -t marty-dev:full -f docker/Dockerfile.dev .
 
 # Start development container
 docker-shell:

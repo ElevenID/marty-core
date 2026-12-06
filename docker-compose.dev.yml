@@ -12,6 +12,7 @@
 services:
   # Full development environment
   dev:
+    platform: linux/amd64
     build:
       context: .
       dockerfile: docker/Dockerfile.dev
@@ -40,6 +41,7 @@ services:
 
   # Rust-only development (lighter weight)
   rust:
+    platform: linux/amd64
     build:
       context: .
       dockerfile: docker/Dockerfile.dev
@@ -60,6 +62,7 @@ services:
 
   # Test runner for CI-like environment
   test-runner:
+    platform: linux/amd64
     build:
       context: .
       dockerfile: docker/Dockerfile.dev
@@ -86,6 +89,7 @@ services:
 
   # Watch mode for continuous testing
   watch:
+    platform: linux/amd64
     build:
       context: .
       dockerfile: docker/Dockerfile.dev
