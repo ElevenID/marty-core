@@ -93,7 +93,10 @@ or `cargo test --profile debugging` for full debug information.
 
 ### Docker Development
 
-The project includes a multi-stage Docker development environment:
+Core's Docker development images use Ubuntu 26.04 LTS on Linux AMD64.
+The Rust-only image follows [`rust-toolchain.toml`](rust-toolchain.toml), and
+the Python and full images also use the version in [`.python-version`](.python-version).
+Compose mounts the Core checkout and keeps Cargo downloads in named volumes.
 
 ```bash
 # Build images

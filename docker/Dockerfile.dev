@@ -1,21 +1,39 @@
+# syntax=docker/dockerfile:1.7
 # Multi-stage Dockerfile for marty development environment
-# 
+#
 # Targets:
 #   - rust-dev: Rust development with cargo, clippy, miri
 #   - python-dev: Python with maturin for FFI development
 #   - full-dev: Complete development environment
 #
 # Usage:
-#   docker build --target rust-dev -t marty-dev:rust -f docker/Dockerfile.dev .
-#   docker build --target python-dev -t marty-dev:python -f docker/Dockerfile.dev .
-#   docker build --target full-dev -t marty-dev:full -f docker/Dockerfile.dev .
+#   docker build --platform=linux/amd64 --target rust-dev -t marty-dev:rust -f docker/Dockerfile.dev .
+#   docker build --platform=linux/amd64 --target python-dev -t marty-dev:python -f docker/Dockerfile.dev .
+#   docker build --platform=linux/amd64 --target full-dev -t marty-dev:full -f docker/Dockerfile.dev .
 
 # =============================================================================
 # Base image with common tools
 # =============================================================================
-FROM debian:bookworm-slim AS base
+FROM scratch AS nextest-archive
+ADD --checksum=sha256:66786b9abe23920d022a182d1416b1bbc8130dd4872a9553d76985a1708dcd1e https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.143/cargo-nextest-0.9.143-x86_64-unknown-linux-gnu.tar.gz /nextest.tar.gz
 
-RUN apt-get update && apt-get install -y \
+FROM scratch AS uv-archive
+ADD --checksum=sha256:600cf9a742aca00d292673b16b5acffaa7b8c269a364ad0c2e79498dcb1fe101 https://github.com/astral-sh/uv/releases/download/0.12.3/uv-x86_64-unknown-linux-gnu.tar.gz /uv.tar.gz
+
+FROM scratch AS rust-tool-archives
+ADD --checksum=sha256:f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz /cargo-deny.tar.gz
+
+FROM scratch AS full-tool-archives
+ADD --checksum=sha256:e330b8010a981bb5114dc9b00321bf214c24f9c5e46f0668e417b00474e8e63d https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.3/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz /cargo-llvm-cov.tar.gz
+ADD --checksum=sha256:4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811 https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz /cargo-audit.tar.gz
+ADD --checksum=sha256:648021f279e737e11f4be0f5967ae2a01d4d66f7a2e462a0b24ccd6dd5e6b372 https://github.com/kbknapp/cargo-outdated/releases/download/v0.19.0/cargo-outdated-0.19.0-x86_64-unknown-linux-musl.tar.gz /cargo-outdated.tar.gz
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base
+
+ARG TARGETPLATFORM
+RUN test "$TARGETPLATFORM" = linux/amd64
+
+RUN apt-get --error-on=any update && apt-get install -y --no-install-recommends \
     curl \
     git \
     build-essential \
@@ -27,14 +45,19 @@ RUN apt-get update && apt-get install -y \
 # =============================================================================
 # Rust development stage
 # =============================================================================
-FROM base AS rust-dev
+FROM base AS rust-toolchain
 
 # Install Rust toolchain
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH
 
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs \
+    && sh /tmp/rustup-init.sh -y --default-toolchain none \
+    && rm /tmp/rustup-init.sh \
+    && rustup toolchain install --default --no-self-update
 
 # Install Rust development tools
 RUN rustup component add \
@@ -43,12 +66,17 @@ RUN rustup component add \
     rust-analyzer \
     llvm-tools-preview
 
-# Install cargo tools for development
-RUN cargo install \
-    cargo-deny \
-    cargo-watch \
-    cargo-expand \
-    cargo-nextest \
+FROM rust-toolchain AS rust-dev
+
+# Match Core CI's Nextest version without recompiling Nextest.
+RUN --mount=type=bind,from=nextest-archive,source=/nextest.tar.gz,target=/tmp/nextest.tar.gz,readonly \
+    tar -xzf /tmp/nextest.tar.gz -C /usr/local/cargo/bin cargo-nextest \
+    && cargo nextest --version | grep -Eq '^cargo-nextest 0[.]9[.]143([ ]|$)'
+
+# Use the upstream cargo-deny binary. Build the remaining tools from locked crates.
+RUN --mount=type=bind,from=rust-tool-archives,target=/tmp/dev-tools,readonly \
+    tar -xzf /tmp/dev-tools/cargo-deny.tar.gz -C /usr/local/cargo/bin --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny \
+    && cargo install --locked cargo-watch@8.5.3 cargo-expand@1.0.129 \
     && rm -rf /usr/local/cargo/registry
 
 # Install miri for unsafe code verification (nightly only)
@@ -56,71 +84,31 @@ RUN rustup toolchain install nightly --component miri
 
 WORKDIR /workspace
 
-# Copy workspace files
-COPY Cargo.toml Cargo.lock ./
-COPY marty-crypto/Cargo.toml marty-crypto/
-COPY marty-verification/Cargo.toml marty-verification/
-COPY marty-secure-storage/Cargo.toml marty-secure-storage/
-COPY marty-biometrics/Cargo.toml marty-biometrics/
-
-# Pre-build dependencies (create stub sources)
-RUN mkdir -p marty-crypto/src marty-verification/src marty-secure-storage/src marty-biometrics/src \
-    && echo "fn main() {}" > marty-crypto/src/lib.rs \
-    && echo "fn main() {}" > marty-verification/src/lib.rs \
-    && echo "fn main() {}" > marty-secure-storage/src/lib.rs \
-    && echo "fn main() {}" > marty-biometrics/src/lib.rs \
-    && cargo build --workspace 2>/dev/null || true \
-    && rm -rf marty-*/src
-
 # Development entrypoint
 CMD ["bash"]
 
 # =============================================================================
 # Python development stage
 # =============================================================================
+FROM base AS python-toolchain
+
+COPY .python-version /tmp/core-python-version
+ENV UV_PYTHON_INSTALL_DIR=/opt/python VIRTUAL_ENV=/opt/venv
+RUN --mount=type=bind,from=uv-archive,source=/uv.tar.gz,target=/tmp/uv.tar.gz,readonly \
+    set -eu; \
+    tar -xzf /tmp/uv.tar.gz -C /usr/local/bin --strip-components=1 uv-x86_64-unknown-linux-gnu/uv; \
+    uv venv --python "$(cat /tmp/core-python-version)" --managed-python --seed "$VIRTUAL_ENV"; \
+    uv pip install --python "$VIRTUAL_ENV/bin/python" --no-cache \
+        'maturin[patchelf]' pytest pytest-asyncio pytest-cov pytest-xdist ruff mypy \
+        'pydantic>=2.0' httpx uvicorn fastapi; \
+    "$VIRTUAL_ENV/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+
 FROM rust-dev AS python-dev
-
-# Install Python and pip
-RUN apt-get update && apt-get install -y \
-    python3.11 \
-    python3.11-venv \
-    python3-pip \
-    && rm -rf /var/lib/apt/lists/*
-
-# Set Python 3.11 as default
-RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.11 1 \
-    && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.11 1
-
-# Install maturin for Rust-Python FFI
-RUN pip3 install --break-system-packages \
-    maturin[patchelf] \
-    pytest \
-    pytest-asyncio \
-    pytest-cov \
-    ruff \
-    mypy
-
-# Create virtual environment for project dependencies
-ENV VIRTUAL_ENV=/opt/venv
-RUN python3 -m venv $VIRTUAL_ENV
-ENV PATH="$VIRTUAL_ENV/bin:$PATH"
-
-# Install Python development dependencies
-RUN pip install \
-    maturin[patchelf] \
-    pytest \
-    pytest-asyncio \
-    pytest-cov \
-    pytest-xdist \
-    ruff \
-    mypy \
-    pydantic>=2.0 \
-    httpx \
-    uvicorn \
-    fastapi
+ENV VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH
+COPY --from=python-toolchain /opt/python /opt/python
+COPY --from=python-toolchain /opt/venv /opt/venv
 
 WORKDIR /workspace
-
 CMD ["bash"]
 
 # =============================================================================
@@ -136,12 +124,11 @@ RUN apt-get update && apt-get install -y \
     less \
     && rm -rf /var/lib/apt/lists/*
 
-# Install additional cargo tools
-RUN cargo install \
-    cargo-llvm-cov \
-    cargo-audit \
-    cargo-outdated \
-    && rm -rf /usr/local/cargo/registry
+# Reuse verified release binaries instead of compiling the full tool set.
+RUN --mount=type=bind,from=full-tool-archives,target=/tmp/dev-tools,readonly \
+    tar -xzf /tmp/dev-tools/cargo-llvm-cov.tar.gz -C /usr/local/cargo/bin cargo-llvm-cov && \
+    tar -xzf /tmp/dev-tools/cargo-audit.tar.gz -C /usr/local/cargo/bin --strip-components=1 cargo-audit-x86_64-unknown-linux-musl-v0.23.0/cargo-audit && \
+    tar -xzf /tmp/dev-tools/cargo-outdated.tar.gz -C /usr/local/cargo/bin cargo-outdated
 
 # Set up shell environment
 RUN echo 'alias ll="ls -la"' >> /root/.bashrc \
