@@ -49,7 +49,7 @@ def release_condition(block: str, statuses: dict[str, str], private: bool, cance
 
 
 class PrivateForkWorkflowTests(unittest.TestCase):
-    def test_merge_queue_uses_linux_and_exact_release_dispatch_keeps_native_checks(self):
+    def test_automatic_ci_uses_linux_and_exact_release_dispatch_keeps_native_checks(self):
         ci = jobs("ci.yml")
         expected = {
             "platform-tests": ["ubuntu-26.04", "macos-latest", "windows-latest"],
@@ -61,7 +61,7 @@ class PrivateForkWorkflowTests(unittest.TestCase):
                 self.assertIn("if: github.event_name != 'pull_request'", job)
                 native = json.dumps(native_systems, separators=(",", ":"))
                 self.assertIn(
-                    "os: ${{ fromJSON(github.event_name == 'merge_group' && "
+                    "os: ${{ fromJSON(github.event_name != 'workflow_dispatch' && "
                     f"'[\"ubuntu-26.04\"]' || '{native}') }}}}",
                     job,
                 )
@@ -74,6 +74,15 @@ class PrivateForkWorkflowTests(unittest.TestCase):
         self.assertNotIn(
             {"path": ".github/workflows/ci.yml", "event": "merge_group"},
             policy["required_workflows"],
+        )
+
+    def test_automatic_cache_warming_uses_only_ubuntu(self):
+        job = jobs("warm-ci-caches.yml")["rust"]
+        self.assertIn(
+            "fromJSON((github.event_name != 'workflow_dispatch' || "
+            "inputs.diagnose_linux_cache) && "
+            "'[\"ubuntu-26.04\"]' || '[\"ubuntu-26.04\",\"macos-latest\",\"windows-latest\"]')",
+            job,
         )
 
     def test_all_source_readers_are_fetch_only_after_credential_free_check(self):
