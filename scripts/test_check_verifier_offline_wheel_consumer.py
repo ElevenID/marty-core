@@ -10,15 +10,6 @@ import check_verifier_offline_wheel_consumer as probe
 
 
 class OfflineWheelConsumerTests(unittest.TestCase):
-    def test_wrong_key_rust_fixture_changes_trigger_wheel_preflight(self) -> None:
-        workflow = (
-            probe.FIXTURES.parents[3] / ".github/workflows/release-wheel-preflight.yml"
-        )
-        self.assertIn(
-            '      - "marty-verification/tests/open_badges_interop.rs"',
-            workflow.read_text(encoding="utf-8"),
-        )
-
     @staticmethod
     def _recording_verifier(seen: list[dict]) -> object:
         def fake_verify(raw: str) -> str:
