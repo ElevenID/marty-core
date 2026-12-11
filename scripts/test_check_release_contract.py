@@ -172,62 +172,17 @@ class ReleaseWheelImportPolicyTests(unittest.TestCase):
         )
         self.assertTrue(any("every released Python wheel" in error for error in errors))
 
-    def test_preflight_paths_cover_wheel_configuration(self) -> None:
+    def test_preflight_rejects_automatic_pull_request_runs(self) -> None:
         preflight = (
             ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
         ).read_text(encoding="utf-8")
-        preflight = preflight.replace('      - "*/pyproject.toml"\n', "")
+        preflight = preflight.replace(
+            "  workflow_dispatch:", "  workflow_dispatch:\n  pull_request:"
+        )
         errors = check_release_contract.check_release_wheel_import_policy(
             preflight_text=preflight
         )
-        self.assertTrue(any("must trigger preflight" in error for error in errors))
-
-    def test_preflight_tracks_canonical_digest_source(self) -> None:
-        preflight = (
-            ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
-        ).read_text(encoding="utf-8")
-        preflight = preflight.replace('      - "marty-canonical-digest/src/**"\n', "")
-        errors = check_release_contract.check_release_wheel_import_policy(
-            preflight_text=preflight
-        )
-        self.assertTrue(any("must trigger preflight" in error for error in errors))
-
-    def test_preflight_paths_cover_each_public_python_wrapper(self) -> None:
-        checked_in = (
-            ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
-        ).read_text(encoding="utf-8")
-        for wrapper_path in (
-            "marty-bindings/python/**",
-            "marty-biometrics/python/**",
-            "marty-iso18013/python/**",
-            "marty-verification/python/**",
-        ):
-            with self.subTest(wrapper_path=wrapper_path):
-                preflight = checked_in.replace(
-                    f'      - "{wrapper_path}"\n',
-                    "",
-                )
-                errors = check_release_contract.check_release_wheel_import_policy(
-                    preflight_text=preflight
-                )
-                self.assertTrue(
-                    any("must trigger preflight" in error for error in errors)
-                )
-
-    def test_preflight_paths_cover_verifier_consumer_fixtures(self) -> None:
-        checked_in = (
-            ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
-        ).read_text(encoding="utf-8")
-        for fixture in ("ob2_verify_request.json", "ob3_verify_request.json"):
-            with self.subTest(fixture=fixture):
-                path = f'marty-verification/tests/fixtures/open_badges/{fixture}'
-                preflight = checked_in.replace(f'      - "{path}"\n', "")
-                errors = check_release_contract.check_release_wheel_import_policy(
-                    preflight_text=preflight
-                )
-                self.assertTrue(
-                    any("must trigger preflight" in error for error in errors)
-                )
+        self.assertTrue(any("explicit workflow dispatch" in error for error in errors))
 
 
 class StableTagGateContractTests(unittest.TestCase):

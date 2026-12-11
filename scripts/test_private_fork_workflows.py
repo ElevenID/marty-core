@@ -49,22 +49,13 @@ def release_condition(block: str, statuses: dict[str, str], private: bool, cance
 
 
 class PrivateForkWorkflowTests(unittest.TestCase):
-    def test_automatic_ci_uses_linux_and_exact_release_dispatch_keeps_native_checks(self):
+    def test_ci_uses_linux_amd64_for_pull_requests_and_release_dispatch(self):
         ci = jobs("ci.yml")
-        expected = {
-            "platform-tests": ["ubuntu-26.04", "macos-latest", "windows-latest"],
-            "python-tests": ["ubuntu-26.04", "windows-latest"],
-        }
-        for name, native_systems in expected.items():
+        for name in ("platform-tests", "python-tests"):
             with self.subTest(job=name):
                 job = ci[name]
                 self.assertIn("if: github.event_name != 'pull_request'", job)
-                native = json.dumps(native_systems, separators=(",", ":"))
-                self.assertIn(
-                    "os: ${{ fromJSON(github.event_name != 'workflow_dispatch' && "
-                    f"'[\"ubuntu-26.04\"]' || '{native}') }}}}",
-                    job,
-                )
+                self.assertIn("os: [ubuntu-26.04]", job)
                 self.assertIn(f"- {name}\n", ci["ci-gate"])
         policy = json.loads((ROOT / ".github/stable-tag-policy.json").read_text())
         self.assertIn(
@@ -76,14 +67,8 @@ class PrivateForkWorkflowTests(unittest.TestCase):
             policy["required_workflows"],
         )
 
-    def test_automatic_cache_warming_uses_only_ubuntu(self):
-        job = jobs("warm-ci-caches.yml")["rust"]
-        self.assertIn(
-            "fromJSON((github.event_name != 'workflow_dispatch' || "
-            "inputs.diagnose_linux_cache) && "
-            "'[\"ubuntu-26.04\"]' || '[\"ubuntu-26.04\",\"macos-latest\",\"windows-latest\"]')",
-            job,
-        )
+    def test_cache_warming_uses_only_ubuntu(self):
+        self.assertIn("os: [ubuntu-26.04]", jobs("warm-ci-caches.yml")["rust"])
 
     def test_all_source_readers_are_fetch_only_after_credential_free_check(self):
         for file, expected_jobs in FETCH_JOBS.items():

@@ -929,24 +929,11 @@ def check_release_wheel_import_policy(
             ".github/workflows/release-wheel-preflight.yml: preflight must build and "
             "import every released Python wheel"
         )
-    for path_filter in (
-        '      - "*/pyproject.toml"',
-        '      - "marty-canonical-digest/src/**"',
-        '      - "marty-bindings/python/**"',
-        '      - "marty-biometrics/python/**"',
-        '      - "marty-iso18013/python/**"',
-        '      - "marty-verification/python/**"',
-        '      - "marty-verification/tests/fixtures/open_badges/ob2_verify_request.json"',
-        '      - "marty-verification/tests/fixtures/open_badges/ob3_verify_request.json"',
-        '      - "scripts/check_python_wheel_import.py"',
-        '      - "scripts/test_check_python_wheel_import.py"',
-    ):
-        if path_filter not in preflight:
-            errors.append(
-                ".github/workflows/release-wheel-preflight.yml: wheel configuration, "
-                "verifier fixtures, and import-check changes must trigger preflight"
-            )
-            break
+    if not re.search(r"(?m)^on:\n  workflow_dispatch:\n\nconcurrency:$", preflight):
+        errors.append(
+            ".github/workflows/release-wheel-preflight.yml: native ARM wheel preflight "
+            "must only run on explicit workflow dispatch"
+        )
     return errors
 
 

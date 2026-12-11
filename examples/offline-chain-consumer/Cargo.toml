@@ -10,7 +10,7 @@ publish = false
 # Independent dependency roots must select the reviewed verification-only backend.
 # Keep this identical to the existing offline-chain-headless example.
 [patch.crates-io]
-ecdsa = { git = "https://github.com/ElevenID/ssi-elevenid", rev = "234723638447c30f90cf499bce1d6b092f865e9d" }
+ecdsa = { git = "https://github.com/ElevenID/ssi-elevenid", rev = "8d6a78dbda3bba8b522b26b2afa471e697a87298" }
 
 [dependencies]
 marty-x509-verification = { path = "../../marty-x509-verification" }
