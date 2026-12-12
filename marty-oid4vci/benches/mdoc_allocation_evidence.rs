@@ -5,6 +5,9 @@
 //! allocator only while a selected public preparation boundary is executing.
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "support/mdoc_matrix.rs"]
+mod mdoc_matrix;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "../src/benchmark_support/mdoc_payload.rs"]
 mod mdoc_payload;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,15 +35,16 @@ fn main() {
 
 #[cfg(not(target_family = "wasm"))]
 mod native {
-    use crate::mdoc_payload::{
-        expected_cbor_value as matrix_expected_cbor_value, json_value as matrix_json_value,
-        PayloadClass, LARGE_PORTRAIT_BYTES,
+    use crate::mdoc_matrix::{
+        matrix_batch, matrix_batch_id, matrix_claim_name, matrix_credential_id, matrix_request,
+        matrix_requests, BATCH_SIZES, DOC_TYPE, ITEM_COUNTS, NAMESPACE,
     };
+    use crate::mdoc_payload::{expected_cbor_value as matrix_expected_cbor_value, PayloadClass};
     use crate::remote_signature;
     use crate::selectors::{parse_named_selector, parse_numeric_selector};
     use std::{
         alloc::{GlobalAlloc, Layout, System},
-        collections::{HashMap, HashSet},
+        collections::HashSet,
         hint::black_box,
         process::Command,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -64,10 +68,6 @@ mod native {
     const RUN_LABEL_ENV: &str = "MARTY_MDOC_ALLOC_EVIDENCE_RUN_LABEL";
     const RECORD_SCHEMA: &str = "mdoc_requested_allocation_v1";
     const CBOR_TAG_ENCODED_CBOR: u64 = 24;
-    const DOC_TYPE: &str = "org.iso.18013.5.1.mDL";
-    const NAMESPACE: &str = "org.iso.18013.5.1";
-    const ITEM_COUNTS: [usize; 5] = [1, 8, 32, 128, 512];
-    const BATCH_SIZES: [usize; 4] = [1, 8, 32, 256];
 
     static MEASUREMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
     static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -318,120 +318,6 @@ mod native {
         // SAFETY: `pointer` was returned by the successful realloc above and
         // has exactly `grown_layout`'s size and alignment.
         unsafe { std::alloc::dealloc(pointer, grown_layout) };
-    }
-
-    fn matrix_claim_name(index: usize) -> String {
-        format!("benchmark_claim_{index:04}")
-    }
-
-    fn matrix_credential_id(
-        class: PayloadClass,
-        item_count: usize,
-        batch_size: usize,
-        credential_ordinal: usize,
-    ) -> String {
-        assert!(ITEM_COUNTS.contains(&item_count));
-        assert!(batch_size == 0 || BATCH_SIZES.contains(&batch_size));
-        assert!(credential_ordinal < batch_size.max(1));
-        let tail = (class.code() << 40)
-            | (u64::try_from(item_count).unwrap() << 24)
-            | (u64::try_from(batch_size).unwrap() << 12)
-            | u64::try_from(credential_ordinal).unwrap();
-        format!(
-            "urn:uuid:{:08x}-{item_count:04x}-4{batch_size:03x}-8{credential_ordinal:03x}-{tail:012x}",
-            class.code()
-        )
-    }
-
-    fn matrix_batch_id(
-        class: PayloadClass,
-        item_count: usize,
-        batch_size: usize,
-        credential_ordinal: usize,
-    ) -> u64 {
-        (class.code() << 56)
-            | (u64::try_from(item_count).unwrap() << 40)
-            | (u64::try_from(batch_size).unwrap() << 24)
-            | u64::try_from(credential_ordinal).unwrap()
-    }
-
-    fn matrix_request(
-        class: PayloadClass,
-        item_count: usize,
-        batch_size: usize,
-        credential_ordinal: usize,
-    ) -> RemoteMdocRequest {
-        assert!(ITEM_COUNTS.contains(&item_count));
-        let claims = (0..item_count)
-            .map(|index| (matrix_claim_name(index), matrix_json_value(class, index)))
-            .collect::<HashMap<_, _>>();
-        if class == PayloadClass::LargePortrait {
-            assert_eq!(
-                claims
-                    .values()
-                    .filter(|value| {
-                        matches!(value, serde_json::Value::String(value) if value.len() == LARGE_PORTRAIT_BYTES)
-                    })
-                    .count(),
-                1,
-                "large portrait fixtures must contain exactly one 256-KiB value"
-            );
-        }
-
-        let issuer_id = format!(
-            "did:example:matrix-issuer:{}:{item_count}:{batch_size}:{credential_ordinal}",
-            class.label()
-        );
-        RemoteMdocRequest {
-            verification_method_id: format!("{issuer_id}#key-1"),
-            issuer_id,
-            algorithm: "ES256".into(),
-            issuer_public_jwk: remote_signature::issuer_public_jwk().into(),
-            credential_type: DOC_TYPE.into(),
-            namespace: NAMESPACE.into(),
-            claims,
-            expiration_seconds: Some(365 * 86_400),
-            credential_id: Some(matrix_credential_id(
-                class,
-                item_count,
-                batch_size,
-                credential_ordinal,
-            )),
-            holder_jwk: Some(serde_json::json!({
-                "kty": "EC",
-                "crv": "P-256",
-                "alg": "ES256",
-                "x": "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
-                "y": "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
-            })),
-        }
-    }
-
-    fn matrix_requests(
-        class: PayloadClass,
-        item_count: usize,
-        batch_size: usize,
-    ) -> Vec<RemoteMdocRequest> {
-        (0..batch_size)
-            .map(|ordinal| matrix_request(class, item_count, batch_size, ordinal))
-            .collect()
-    }
-
-    fn matrix_batch(
-        class: PayloadClass,
-        item_count: usize,
-        batch_size: usize,
-    ) -> Vec<RemoteMdocBatchItem> {
-        matrix_requests(class, item_count, batch_size)
-            .into_iter()
-            .enumerate()
-            .map(|(ordinal, request)| {
-                RemoteMdocBatchItem::new(
-                    matrix_batch_id(class, item_count, batch_size, ordinal),
-                    request,
-                )
-            })
-            .collect()
     }
 
     fn map_value<'a>(entries: &'a [(CborValue, CborValue)], name: &str) -> &'a CborValue {
