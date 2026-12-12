@@ -24,7 +24,7 @@ jobs:
     # cutover. Stable-tag preparation rejects this disabled state.
     if: vars.CODEQL_ADVANCED_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
     name: Analyze (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     strategy:
       fail-fast: false

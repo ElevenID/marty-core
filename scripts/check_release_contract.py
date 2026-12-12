@@ -368,20 +368,20 @@ WASM_SECURITY_ACTION_STEPS = (
 WASM_SECURITY_JOB_PREAMBLES = {
     "oid4vci-wasm-security": """  oid4vci-wasm-security:
     name: OID4VCI WASM Security
-    runs-on: ubuntu-latest""",
+    runs-on: ubuntu-26.04""",
     "crypto-wasm-security": """  crypto-wasm-security:
     name: Crypto WASM Security
-    runs-on: ubuntu-latest""",
+    runs-on: ubuntu-26.04""",
 }
 WASM_SECURITY_JOB_PROPERTIES = {
     "oid4vci-wasm-security": (
         "name: OID4VCI WASM Security",
-        "runs-on: ubuntu-latest",
+        "runs-on: ubuntu-26.04",
         "steps:",
     ),
     "crypto-wasm-security": (
         "name: Crypto WASM Security",
-        "runs-on: ubuntu-latest",
+        "runs-on: ubuntu-26.04",
         "steps:",
     ),
 }
@@ -407,9 +407,9 @@ WASM_SECURITY_TEST_STEPS = {
           cargo test --locked -p marty-crypto --target wasm32-unknown-unknown --no-default-features --features kdf,symmetric --test wasm_key_derivation -- --nocapture""",
     ),
 }
-CI_GATE_SHA256 = "1c8a43312aa7cc5040d2345bf15ce10354cc184272f9a777a804971f3c4a01fd"
+CI_GATE_SHA256 = "044d9ad522b311d5b5634b54a03d3baa651e1802f681cec707c3eeb43cdbdce2"
 ZKP_NATIVE_SECURITY_JOB_SHA256 = (
-    "bec3759e6ec83ade026a5ba081fd7f634900d7c469fa8d56597d1d9e784e1bbc"
+    "9cd7b0b47be4b1df1ddb7324475df22ab1ad063fab00577737c9d1a09b0e6955"
 )
 WASM_SECURITY_WORKFLOW_ENV = """env:
   CARGO_TERM_COLOR: always
@@ -929,24 +929,11 @@ def check_release_wheel_import_policy(
             ".github/workflows/release-wheel-preflight.yml: preflight must build and "
             "import every released Python wheel"
         )
-    for path_filter in (
-        '      - "*/pyproject.toml"',
-        '      - "marty-canonical-digest/src/**"',
-        '      - "marty-bindings/python/**"',
-        '      - "marty-biometrics/python/**"',
-        '      - "marty-iso18013/python/**"',
-        '      - "marty-verification/python/**"',
-        '      - "marty-verification/tests/fixtures/open_badges/ob2_verify_request.json"',
-        '      - "marty-verification/tests/fixtures/open_badges/ob3_verify_request.json"',
-        '      - "scripts/check_python_wheel_import.py"',
-        '      - "scripts/test_check_python_wheel_import.py"',
-    ):
-        if path_filter not in preflight:
-            errors.append(
-                ".github/workflows/release-wheel-preflight.yml: wheel configuration, "
-                "verifier fixtures, and import-check changes must trigger preflight"
-            )
-            break
+    if not re.search(r"(?m)^on:\n  workflow_dispatch:\n\nconcurrency:$", preflight):
+        errors.append(
+            ".github/workflows/release-wheel-preflight.yml: native ARM wheel preflight "
+            "must only run on explicit workflow dispatch"
+        )
     return errors
 
 

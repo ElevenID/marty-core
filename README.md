@@ -1,21 +1,29 @@
 # marty-core
 
-Foundational Rust crates for the Marty ecosystem.
+Marty Core provides the Rust libraries for credential verification,
+cryptography, status lists, secure storage and device biometrics.
+[Marty Credentials](https://github.com/ElevenID/marty-credentials) and
+[Marty Verifier](https://github.com/ElevenID/marty-verifier) build on these crates.
+
+For published versions and artifacts, see the [releases] and [changelog].
+Report a suspected security issue through [private vulnerability reporting].
 
 ## Crates
 
-| Crate | Description | Status |
-|-------|-------------|--------|
-| [`marty-crypto`](./marty-crypto) | Pure cryptographic primitives (x509, ECDSA, EdDSA, RSA, symmetric, KDF) | ✅ |
-| [`marty-verification`](./marty-verification) | Trust chain verification for mDL (IACA), eMRTD (CSCA), DTC, Open Badges | ✅ |
-| [`marty-secure-storage`](./marty-secure-storage) | Encrypted SQLite with platform keychain integration | 🚧 |
-| [`marty-biometrics`](./marty-biometrics) | Biometric authentication (iOS Face ID, Touch ID, Android) | 🚧 |
+| Crate | Scope |
+| --- | --- |
+| [`marty-crypto`](./marty-crypto) | Cryptographic primitives including X.509, signatures, symmetric encryption and key derivation |
+| [`marty-verification`](./marty-verification) | Trust chain verification for mDL, eMRTD, DTC and Open Badges |
+| [`marty-secure-storage`](./marty-secure-storage) | Encrypted SQLite and platform keychain integration |
+| [`marty-biometrics`](./marty-biometrics) | Biometric bindings for Apple and Android platforms |
+| [`marty-status`](./marty-status) | IETF Token Status List and W3C Bitstring Status List processing |
 
-| [`marty-status`](./marty-status) | Canonical IETF Token Status List and W3C Bitstring Status List processing | Current |
+See release notes for version-specific availability and artifacts. Deployment
+qualification and standards conformance depend on the product, version and profile.
 
-Crate status markers summarize library work only; a qualified Marty installer, complete business workflow, standards-conformance claim or production deployment requires its own evidence for the exact version, platform and profile.
-
-**Note:** marty-core is the canonical source for all Rust verification and crypto libraries. All other projects ([marty-credentials](../marty-credentials), [marty-verifier](../marty-verifier)) depend on these crates.
+[releases]: https://github.com/ElevenID/marty-core/releases
+[changelog]: ./CHANGELOG.md
+[private vulnerability reporting]: https://github.com/ElevenID/marty-core/security
 
 ## Architecture
 
@@ -85,7 +93,10 @@ or `cargo test --profile debugging` for full debug information.
 
 ### Docker Development
 
-The project includes a multi-stage Docker development environment:
+Core's Docker development images use Ubuntu 26.04 LTS on Linux AMD64.
+The Rust-only image follows [`rust-toolchain.toml`](rust-toolchain.toml), and
+the Python and full images also use the version in [`.python-version`](.python-version).
+Compose mounts the Core checkout and keeps Cargo downloads in named volumes.
 
 ```bash
 # Build images

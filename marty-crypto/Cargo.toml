@@ -78,6 +78,7 @@ ecdh = [
     "dep:p384",
     "dep:rand",
     "dep:x25519-dalek",
+    "x25519-dalek/getrandom",
     "dep:zeroize",
     "p256/ecdh",
     "p256/getrandom",

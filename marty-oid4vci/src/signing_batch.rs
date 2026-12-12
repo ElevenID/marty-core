@@ -440,15 +440,7 @@ impl<'s> Es256SignerScope<'s> {
 
         let signatures = {
             let jobs = prepared.jobs();
-            let results =
-                executor
-                    .execute(self.signer, &jobs)
-                    .map_err(|error| match error.item_ordinal {
-                        Some(ordinal) => {
-                            SigningBatchError::item(SigningBatchErrorKind::ExecutorFailed, ordinal)
-                        }
-                        None => SigningBatchError::batch(SigningBatchErrorKind::ExecutorFailed),
-                    })?;
+            let results = executor.execute(self.signer, &jobs)?;
             validate_executor_results(&jobs, results)?
         };
 
@@ -600,12 +592,7 @@ impl<'s> ConcurrentEs256SignerScope<'s> {
                 ));
             }
 
-            let results = execution.map_err(|error| match error.item_ordinal {
-                Some(ordinal) => {
-                    SigningBatchError::item(SigningBatchErrorKind::ExecutorFailed, ordinal)
-                }
-                None => SigningBatchError::batch(SigningBatchErrorKind::ExecutorFailed),
-            })?;
+            let results = execution?;
             validate_executor_results(&jobs, results)?
         };
 
@@ -849,6 +836,15 @@ struct SigningExecutionError {
     // Serial failures know their caller ordinal. `None` is reserved for a
     // genuinely batch-wide private-executor failure.
     item_ordinal: Option<usize>,
+}
+
+impl From<SigningExecutionError> for SigningBatchError {
+    fn from(error: SigningExecutionError) -> Self {
+        Self {
+            kind: SigningBatchErrorKind::ExecutorFailed,
+            item_ordinal: error.item_ordinal,
+        }
+    }
 }
 
 // Module privacy seals this boundary. Public callers select only the serial

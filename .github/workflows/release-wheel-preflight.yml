@@ -1,35 +1,10 @@
 name: Release Wheel Preflight
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - ".github/workflows/release-wheel-preflight.yml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "*/Cargo.toml"
-      - "*/pyproject.toml"
-      - "marty-canonical-digest/src/**"
-      - "marty-bindings/python/**"
-      - "marty-bindings/src/**"
-      - "marty-biometrics/python/**"
-      - "marty-biometrics/src/**"
-      - "marty-iso18013/python/**"
-      - "marty-iso18013/src/**"
-      - "marty-verification/python/**"
-      - "marty-verification/src/**"
-      - "marty-verification/tests/fixtures/open_badges/ob2_verify_request.json"
-      - "marty-verification/tests/fixtures/open_badges/ob3_verify_request.json"
-      - "marty-verification/tests/open_badges_interop.rs"
-      - "scripts/check_python_wheel_import.py"
-      - "scripts/test_check_python_wheel_import.py"
-      - "scripts/check_verifier_clean_wheel_consumer.py"
-      - "scripts/test_check_verifier_clean_wheel_consumer.py"
-      - "scripts/check_verifier_offline_wheel_consumer.py"
-      - "scripts/test_check_verifier_offline_wheel_consumer.py"
+  workflow_dispatch:
 
 concurrency:
-  group: release-wheel-preflight-${{ github.event.pull_request.number }}
+  group: release-wheel-preflight-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -41,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         package: [marty-bindings, marty-biometrics, marty-verification, marty-iso18013]
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Set up private fork access helper

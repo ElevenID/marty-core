@@ -172,62 +172,17 @@ class ReleaseWheelImportPolicyTests(unittest.TestCase):
         )
         self.assertTrue(any("every released Python wheel" in error for error in errors))
 
-    def test_preflight_paths_cover_wheel_configuration(self) -> None:
+    def test_preflight_rejects_automatic_pull_request_runs(self) -> None:
         preflight = (
             ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
         ).read_text(encoding="utf-8")
-        preflight = preflight.replace('      - "*/pyproject.toml"\n', "")
+        preflight = preflight.replace(
+            "  workflow_dispatch:", "  workflow_dispatch:\n  pull_request:"
+        )
         errors = check_release_contract.check_release_wheel_import_policy(
             preflight_text=preflight
         )
-        self.assertTrue(any("must trigger preflight" in error for error in errors))
-
-    def test_preflight_tracks_canonical_digest_source(self) -> None:
-        preflight = (
-            ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
-        ).read_text(encoding="utf-8")
-        preflight = preflight.replace('      - "marty-canonical-digest/src/**"\n', "")
-        errors = check_release_contract.check_release_wheel_import_policy(
-            preflight_text=preflight
-        )
-        self.assertTrue(any("must trigger preflight" in error for error in errors))
-
-    def test_preflight_paths_cover_each_public_python_wrapper(self) -> None:
-        checked_in = (
-            ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
-        ).read_text(encoding="utf-8")
-        for wrapper_path in (
-            "marty-bindings/python/**",
-            "marty-biometrics/python/**",
-            "marty-iso18013/python/**",
-            "marty-verification/python/**",
-        ):
-            with self.subTest(wrapper_path=wrapper_path):
-                preflight = checked_in.replace(
-                    f'      - "{wrapper_path}"\n',
-                    "",
-                )
-                errors = check_release_contract.check_release_wheel_import_policy(
-                    preflight_text=preflight
-                )
-                self.assertTrue(
-                    any("must trigger preflight" in error for error in errors)
-                )
-
-    def test_preflight_paths_cover_verifier_consumer_fixtures(self) -> None:
-        checked_in = (
-            ROOT / ".github" / "workflows" / "release-wheel-preflight.yml"
-        ).read_text(encoding="utf-8")
-        for fixture in ("ob2_verify_request.json", "ob3_verify_request.json"):
-            with self.subTest(fixture=fixture):
-                path = f'marty-verification/tests/fixtures/open_badges/{fixture}'
-                preflight = checked_in.replace(f'      - "{path}"\n', "")
-                errors = check_release_contract.check_release_wheel_import_policy(
-                    preflight_text=preflight
-                )
-                self.assertTrue(
-                    any("must trigger preflight" in error for error in errors)
-                )
+        self.assertTrue(any("explicit workflow dispatch" in error for error in errors))
 
 
 class StableTagGateContractTests(unittest.TestCase):
@@ -831,14 +786,14 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         job_end = workflow.index("\n  ci-gate:", job_start)
         job = workflow[job_start:job_end]
         mutations = (
-            job.replace("    runs-on: ubuntu-latest", "    runs-on: self-hosted"),
+            job.replace("    runs-on: ubuntu-26.04", "    runs-on: self-hosted"),
             job.replace(
-                "    runs-on: ubuntu-latest",
-                "    runs-on: ubuntu-latest\n    container: attacker/image:latest",
+                "    runs-on: ubuntu-26.04",
+                "    runs-on: ubuntu-26.04\n    container: attacker/image:latest",
             ),
             job.replace(
-                "    runs-on: ubuntu-latest",
-                "    runs-on: ubuntu-latest\n    services:\n      helper:\n"
+                "    runs-on: ubuntu-26.04",
+                "    runs-on: ubuntu-26.04\n    services:\n      helper:\n"
                 "        image: attacker/image:latest",
             ),
         )
@@ -985,7 +940,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        mutated = workflow + "\njobs:\n  replacement:\n    runs-on: ubuntu-latest\n"
+        mutated = workflow + "\njobs:\n  replacement:\n    runs-on: ubuntu-26.04\n"
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("forbid root mappings" in error for error in errors))
 
@@ -1009,7 +964,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        mutated = workflow + "\n  \"oid4vci-wasm-security\":\n    runs-on: ubuntu-latest\n"
+        mutated = workflow + "\n  \"oid4vci-wasm-security\":\n    runs-on: ubuntu-26.04\n"
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("canonical plain block keys" in error for error in errors))
 
@@ -1019,7 +974,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         )
         mutated = (
             workflow
-            + "\n  ? crypto-wasm-security\n  :\n    runs-on: ubuntu-latest\n"
+            + "\n  ? crypto-wasm-security\n  :\n    runs-on: ubuntu-26.04\n"
         )
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("canonical plain block keys" in error for error in errors))
@@ -1028,7 +983,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        mutated = workflow + "\n  crypto-wasm-security:\n    runs-on: ubuntu-latest\n"
+        mutated = workflow + "\n  crypto-wasm-security:\n    runs-on: ubuntu-26.04\n"
         errors = check_release_contract.check_wasm_security_cache_setup(mutated)
         self.assertTrue(any("must appear exactly once" in error for error in errors))
 

@@ -24,7 +24,7 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -119,7 +119,7 @@ jobs:
 
   build-crates:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -173,7 +173,7 @@ jobs:
   publish-crates:
     if: vars.ENABLE_PUBLIC_REGISTRY_PUBLISHING == 'true' && vars.PRIVATE_FORKS_ENABLED != 'true'
     needs: build-crates
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: crates-io
     permissions:
       contents: read
@@ -225,7 +225,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-26.04, windows-latest, macos-latest]
         package: [marty-bindings, marty-verification, marty-biometrics, marty-iso18013]
         target: [x86_64, aarch64]
         exclude:
@@ -233,7 +233,7 @@ jobs:
             target: aarch64
     # Native ARM avoids mixing host libraries with an aarch64 cross sysroot.
     # Build macOS x86_64 natively so its wheel also receives the import probe.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && matrix.target == 'aarch64' && 'ubuntu-24.04-arm' || matrix.os == 'macos-latest' && matrix.target == 'x86_64' && 'macos-15-intel' || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-26.04' && matrix.target == 'aarch64' && 'ubuntu-26.04-arm' || matrix.os == 'macos-latest' && matrix.target == 'x86_64' && 'macos-15-intel' || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Set up private fork access helper
@@ -286,7 +286,7 @@ jobs:
           target: ${{ matrix.target }}
           # Keep Linux compatibility explicit. Native ARM builds use PyPA's
           # manylinux 2.28 aarch64 image instead of a cross image.
-          manylinux: ${{ matrix.os == 'ubuntu-latest' && matrix.target == 'aarch64' && '2_28' || matrix.os == 'ubuntu-latest' && '2_17' || 'auto' }}
+          manylinux: ${{ matrix.os == 'ubuntu-26.04' && matrix.target == 'aarch64' && '2_28' || matrix.os == 'ubuntu-26.04' && '2_17' || 'auto' }}
           before-script-linux: |
             set -eu
             if command -v apt-get >/dev/null 2>&1; then
@@ -336,7 +336,7 @@ jobs:
     strategy:
       matrix:
         package: [marty-bindings, marty-verification, marty-biometrics, marty-iso18013]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
@@ -359,7 +359,7 @@ jobs:
       needs.build-python-wheels.result == 'success' &&
       (needs.build-python-sdists.result == 'success' || (vars.PRIVATE_FORKS_ENABLED == 'true' && needs.build-python-sdists.result == 'skipped'))
     needs: [build-python-wheels, build-python-sdists]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: pypi
     permissions:
       id-token: write
@@ -381,7 +381,7 @@ jobs:
 
   build-headless-verifier:
     needs: test
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Set up private fork access helper
@@ -425,7 +425,7 @@ jobs:
             "product": "marty-headless-verifier",
             "version": "$version",
             "architecture": "linux-amd64",
-            "build_os": "ubuntu-24.04",
+            "build_os": "ubuntu-26.04",
             "profile": "offline-open-badges-3-no-status-snapshot",
             "support_state": "preview",
             "license": "MIT OR Apache-2.0",
@@ -441,7 +441,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/consumer"
           tar -C "$RUNNER_TEMP/consumer" -xzf release/headless-verifier/*.tar.gz
           bundle="$(find "$RUNNER_TEMP/consumer" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-          jq -e --arg sha "$GITHUB_SHA" '.product == "marty-headless-verifier" and .architecture == "linux-amd64" and .build_os == "ubuntu-24.04" and .support_state == "preview" and .source_commit == $sha' "$bundle/manifest.json"
+          jq -e --arg sha "$GITHUB_SHA" '.product == "marty-headless-verifier" and .architecture == "linux-amd64" and .build_os == "ubuntu-26.04" and .support_state == "preview" and .source_commit == $sha' "$bundle/manifest.json"
           bash "$bundle/acceptance.sh" "$bundle"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -457,7 +457,7 @@ jobs:
       needs.build-python-wheels.result == 'success' &&
       (needs.build-python-sdists.result == 'success' || (vars.PRIVATE_FORKS_ENABLED == 'true' && needs.build-python-sdists.result == 'skipped'))
     needs: [build-crates, build-headless-verifier, build-python-wheels, build-python-sdists]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       id-token: write

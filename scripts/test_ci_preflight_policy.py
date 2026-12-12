@@ -58,6 +58,33 @@ class PreflightPolicyTests(unittest.TestCase):
         self.assertIn('test "$PREFLIGHT" = success', self.gate)
         self.assertIn('test "$AFFECTED_TESTS" = success', self.gate)
 
+    def test_feature_combinations_only_skip_checks_owned_by_required_matrix(self) -> None:
+        matrix = self.workflow.split("  feature-matrix:\n", 1)[1].split(
+            "  feature-combinations:\n", 1
+        )[0]
+        combinations = self.workflow.split("  feature-combinations:\n", 1)[1].split(
+            "  python-tests:\n", 1
+        )[0]
+        event_guard = "if: github.event_name != 'pull_request'"
+        for job in (matrix, combinations):
+            self.assertIn(event_guard, job)
+            self.assertIn("runs-on: ubuntu-26.04", job)
+        self.assertIn('MATRIX_FEATURES_COVERED: "1"', combinations)
+        script = (WORKFLOW.parents[2] / "scripts/test-feature-combinations.sh").read_text()
+        skipped = re.findall(
+            r'^run_check_in_feature_matrix \\\s*\n    "[^"]+" \\\s*\n    (cargo .+)$',
+            script, re.MULTILINE,
+        )
+        self.assertEqual(len(set(skipped)), 6)
+        self.assertEqual(len(skipped), 6)
+        matrix_commands = set(line.strip() for line in matrix.splitlines())
+        self.assertIn('cargo test --locked -p "$crate"', matrix_commands)
+        self.assertIn("for crate in marty-crypto ", matrix)
+        matrix_commands.add("cargo test --locked -p marty-crypto")
+        for command in skipped:
+            with self.subTest(command=command):
+                self.assertIn(re.sub(r"^(cargo \w+)", r"\1 --locked", command), matrix_commands)
+
     def test_push_gate_requires_every_full_matrix_result(self) -> None:
         step = self.gate.split(
             "      - name: Require every applicable quality lane\n", 1
