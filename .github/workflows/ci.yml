@@ -178,6 +178,11 @@ jobs:
           kms_public_tree="$(cargo tree --locked -p marty-crypto --no-default-features --features kms-only,jwk -e features,no-dev)"
           kms_didcomm_public_tree="$(cargo tree --locked -p marty-didcomm --no-default-features --features kms-only,did_jwk -e features,no-dev)"
           kms_emrtd_tree="$(cargo tree --locked -p marty-emrtd-issuance -e features,no-dev)"
+          kms_x509_tree="$(cargo tree --locked -p marty-x509-verification -e features,no-dev)"
+          if grep -Eq 'certval feature "(default|rustcrypto|remote|webpki|rsa|eddsa|pqc|sha1_sig)"|ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"' <<<"$kms_x509_tree"; then
+            printf '%s\n' "$kms_x509_tree"
+            exit 1
+          fi
           if grep -Eq 'ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"|marty-crypto feature "ecdsa-local-signing"' <<<"$kms_ecdsa_verification_tree" || grep -Eq 'ecdsa feature "signing"|(p256|p384|p521|k256) feature "ecdsa"|ed448-goldilocks-plus|marty-crypto feature "(ecdsa|eddsa)-local-signing"|ssi-(crypto|jwk) feature "(ed25519|secp256r1|secp256k1|secp384r1)"|jsonwebtoken feature "(rust_crypto|aws_lc_rs)"|sd-jwt-rs feature "verifier"' <<<"$kms_issuer_tree"; then
             printf '%s\n%s\n' "$kms_ecdsa_verification_tree" "$kms_issuer_tree"
             exit 1

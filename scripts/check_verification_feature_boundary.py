@@ -44,6 +44,7 @@ def check_repository(root: Path = ROOT) -> None:
     canonical_digest = load_toml(root / "marty-canonical-digest" / "Cargo.toml")
     crypto = load_toml(root / "marty-crypto" / "Cargo.toml")
     verification = load_toml(root / "marty-verification" / "Cargo.toml")
+    x509_verification = load_toml(root / "marty-x509-verification" / "Cargo.toml")
     oid4vci = load_toml(root / "marty-oid4vci" / "Cargo.toml")
     iso18013 = load_toml(root / "marty-iso18013" / "Cargo.toml")
     didcomm = load_toml(root / "marty-didcomm" / "Cargo.toml")
@@ -59,6 +60,14 @@ def check_repository(root: Path = ROOT) -> None:
         "ECDSA and SSI must share one immutable low-level verification backend source",
     )
     workspace_dependencies = workspace["workspace"]["dependencies"]
+    certval = x509_verification["dependencies"]["certval"]
+    require(
+        certval.get("git") == "https://github.com/ElevenID/rust-pki"
+        and len(certval.get("rev", "")) == 40
+        and certval.get("default-features") is False
+        and certval.get("features") == ["std"],
+        "certval must use an immutable provider-only fork without bundled crypto, remote fetching, or public trust roots",
+    )
     require(
         workspace_dependencies["isomdl"] == {"version": "0.4", "default-features": False}
         and all(manifest["dependencies"]["isomdl"].get("workspace") is True

@@ -1039,6 +1039,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "certval"
+version = "0.2.0-rc.6"
+source = "git+https://github.com/ElevenID/rust-pki?rev=ceb5e687dde9e0464f0e881f39b9bda562030390#ceb5e687dde9e0464f0e881f39b9bda562030390"
+dependencies = [
+ "base64ct",
+ "cfg-if",
+ "ciborium",
+ "cidr",
+ "cms 0.3.0-rc.2",
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "flagset",
+ "log",
+ "pem-rfc7468 1.0.0",
+ "pkcs1 0.8.0",
+ "pkiprocmacros",
+ "readonly",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "spin",
+ "spki 0.8.1",
+ "subtle-encoding",
+ "walkdir",
+ "x509-cert 0.3.1",
+ "x509-ocsp 0.3.0-rc.1",
+]
+
+[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1116,6 +1145,12 @@ dependencies = [
  "ciborium-io",
  "half 2.7.1",
 ]
+
+[[package]]
+name = "cidr"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "579504560394e388085d0c080ea587dfa5c15f7e251b4d5247d1e1a61d1d6928"
 
 [[package]]
 name = "cipher"
@@ -1216,8 +1251,20 @@ dependencies = [
  "sha3 0.10.9",
  "signature 2.2.0",
  "spki 0.7.3",
- "x509-cert",
+ "x509-cert 0.2.5",
  "zeroize",
+]
+
+[[package]]
+name = "cms"
+version = "0.3.0-rc.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d089eddc8a5c984d82fcf1427367a6fa0d019d5af04b6e3197e86c8989533b8d"
+dependencies = [
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "spki 0.8.1",
+ "x509-cert 0.3.1",
 ]
 
 [[package]]
@@ -1620,7 +1667,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccc2776f0c61eca1ca32528f85548abd1a4be8fb53d1b21c013e4f18da1e7090"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1700,7 +1747,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 dependencies = [
  "const-oid 0.9.6",
- "der_derive",
+ "der_derive 0.7.3",
  "flagset",
  "pem-rfc7468 0.7.0",
  "zeroize",
@@ -1708,11 +1755,13 @@ dependencies = [
 
 [[package]]
 name = "der"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a878c850e9e421b20262e9b41f9c860e4785fa07541c266b62ff9d1ef998a80a"
+checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
 dependencies = [
  "const-oid 0.10.2",
+ "der_derive 0.8.0",
+ "flagset",
  "pem-rfc7468 1.0.0",
  "zeroize",
 ]
@@ -1736,6 +1785,17 @@ name = "der_derive"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8034092389675178f570469e6c3b0465d3d30b4505c294a6550db47f3c17ad18"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "der_derive"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59600e2c2d636fde9b65e99cc6445ac770c63d3628195ff39932b8d6d7409903"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1980,7 +2040,7 @@ version = "0.17.1"
 source = "git+https://github.com/ElevenID/ssi-elevenid?rev=8d6a78dbda3bba8b522b26b2afa471e697a87298#8d6a78dbda3bba8b522b26b2afa471e697a87298"
 dependencies = [
  "crypto-bigint",
- "der 0.8.2",
+ "der 0.8.3",
  "digest 0.11.3",
  "elliptic-curve 0.14.3",
  "rfc6979",
@@ -3093,7 +3153,7 @@ dependencies = [
  "time",
  "tracing",
  "uuid",
- "x509-cert",
+ "x509-cert 0.2.5",
  "zeroize",
 ]
 
@@ -4006,8 +4066,8 @@ dependencies = [
  "time",
  "wasm-bindgen-test",
  "x25519-dalek",
- "x509-cert",
- "x509-ocsp",
+ "x509-cert 0.2.5",
+ "x509-ocsp 0.2.1",
  "zeroize",
  "zkryptium",
 ]
@@ -4068,7 +4128,7 @@ dependencies = [
 name = "marty-emrtd-issuance"
 version = "0.2.2"
 dependencies = [
- "cms",
+ "cms 0.2.3",
  "const-oid 0.9.6",
  "der 0.7.10",
  "marty-crypto",
@@ -4078,7 +4138,7 @@ dependencies = [
  "sha2 0.10.9",
  "spki 0.7.3",
  "thiserror 2.0.21",
- "x509-cert",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]
@@ -4266,7 +4326,7 @@ dependencies = [
  "cedar-policy",
  "chrono",
  "ciborium",
- "cms",
+ "cms 0.2.3",
  "const-oid 0.9.6",
  "coset",
  "criterion",
@@ -4323,8 +4383,8 @@ dependencies = [
  "url",
  "uuid",
  "x25519-dalek",
- "x509-cert",
- "x509-ocsp",
+ "x509-cert 0.2.5",
+ "x509-ocsp 0.2.1",
  "zeroize",
 ]
 
@@ -4332,18 +4392,22 @@ dependencies = [
 name = "marty-x509-verification"
 version = "0.2.2"
 dependencies = [
+ "certval",
  "const-oid 0.9.6",
  "der 0.7.10",
+ "der 0.8.3",
  "marty-crypto",
  "marty-crypto-test-support",
  "pem-rfc7468 0.7.0",
  "rcgen",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "spki 0.7.3",
+ "spki 0.8.1",
  "time",
- "x509-cert",
- "x509-ocsp",
+ "x509-cert 0.2.5",
+ "x509-ocsp 0.2.1",
 ]
 
 [[package]]
@@ -5174,6 +5238,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkcs1"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
+dependencies = [
+ "der 0.8.3",
+ "spki 0.8.1",
+]
+
+[[package]]
 name = "pkcs8"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5189,7 +5263,7 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
- "der 0.8.2",
+ "der 0.8.3",
  "spki 0.8.1",
 ]
 
@@ -5198,6 +5272,15 @@ name = "pkg-config"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
+
+[[package]]
+name = "pkiprocmacros"
+version = "0.1.2"
+source = "git+https://github.com/ElevenID/rust-pki?rev=ceb5e687dde9e0464f0e881f39b9bda562030390#ceb5e687dde9e0464f0e881f39b9bda562030390"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "plotters"
@@ -5762,6 +5845,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "readonly"
+version = "0.2.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67a77cd6f1a55ff3cb1969c2618f73107efaa6de1daf796ad60ce8f737ae97c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5913,7 +6007,7 @@ dependencies = [
  "num-bigint-dig",
  "num-integer",
  "num-traits",
- "pkcs1",
+ "pkcs1 0.7.5",
  "pkcs8 0.10.2",
  "rand_core 0.6.4",
  "sha2 0.10.9",
@@ -6182,7 +6276,7 @@ checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
 dependencies = [
  "base16ct 1.0.0",
  "ctutils",
- "der 0.8.2",
+ "der 0.8.3",
  "hybrid-array",
  "serdect",
  "subtle",
@@ -6678,7 +6772,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
- "der 0.8.2",
+ "der 0.8.3",
 ]
 
 [[package]]
@@ -7414,6 +7508,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "subtle-encoding"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dcb1ed7b8330c5eed5441052651dd7a12c75e2ed88f2ec024ae1fa3a5e59945"
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8031,7 +8131,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dea7109cdcd5864d4eeb1b58a1648dc9bf520360d7af16ec26d0a9354bafcfc0"
 dependencies = [
  "base64 0.22.1",
- "der 0.8.2",
+ "der 0.8.3",
  "log",
  "native-tls",
  "percent-encoding",
@@ -8603,6 +8703,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "x509-cert"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f58ad685a2945c7c063f5d69b5c27105d75bb85c740380d8fc64e79a098417"
+dependencies = [
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "spki 0.8.1",
+]
+
+[[package]]
 name = "x509-ocsp"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8611,7 +8722,19 @@ dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
  "spki 0.7.3",
- "x509-cert",
+ "x509-cert 0.2.5",
+]
+
+[[package]]
+name = "x509-ocsp"
+version = "0.3.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9adad5e5ba07625d8c85ded0fcbc2bc20a7fc4d9f5db6fbde3141065e67befc"
+dependencies = [
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "spki 0.8.1",
+ "x509-cert 0.3.1",
 ]
 
 [[package]]

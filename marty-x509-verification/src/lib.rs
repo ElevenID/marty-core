@@ -2,6 +2,7 @@
 //! consumers and the full Marty verification crate.
 
 pub mod chain;
+mod crypto_provider;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {

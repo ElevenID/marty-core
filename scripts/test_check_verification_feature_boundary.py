@@ -8,6 +8,24 @@ class VerificationFeatureBoundaryTests(unittest.TestCase):
     def test_repository_feature_boundary(self) -> None:
         check_repository()
 
+    def test_certval_cannot_restore_bundled_crypto_or_implicit_trust(self) -> None:
+        for field, value in (
+            ("default-features", True),
+            ("features", ["std", "rustcrypto"]),
+            ("features", ["std", "remote"]),
+            ("features", ["std", "webpki"]),
+        ):
+            with self.subTest(field=field, value=value):
+                def mutated_manifest(path):
+                    manifest = load_toml(path)
+                    if path == ROOT / "marty-x509-verification" / "Cargo.toml":
+                        manifest["dependencies"]["certval"][field] = value
+                    return manifest
+
+                with patch("check_verification_feature_boundary.load_toml", side_effect=mutated_manifest):
+                    with self.assertRaisesRegex(ValueError, "provider-only fork"):
+                        check_repository()
+
     def test_ecdsa_cannot_diverge_from_the_shared_ssi_backend(self) -> None:
         for replacement in ({"path": "third_party/ecdsa"}, {"git": "https://github.com/ElevenID/ssi-elevenid", "rev": "0" * 40}):
             with self.subTest(replacement=replacement):
