@@ -205,8 +205,12 @@ jobs:
         run: bash scripts/test_remote_issuer_live_kms.sh
 
   rust-lint-compat:
-    name: Rust Lint and Compatibility
+    name: Rust Lint and Compatibility (${{ matrix.check }})
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [workspace, trust-lists]
     env:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
@@ -255,15 +259,19 @@ jobs:
         with:
           version: v0.16.0
       - name: Run clippy
+        if: matrix.check == 'workspace'
         run: cargo clippy --locked --workspace --features test-fixtures -- -D warnings
       - name: Check full biometric inference stack
+        if: matrix.check == 'workspace'
         run: cargo check --locked -p marty-biometrics --no-default-features --features full
       - name: Exercise the trust-list clients
+        if: matrix.check == 'trust-lists'
         run: |
           cargo clippy --locked -p marty-verification --features aamva-client,eudi-client --all-targets -- -D warnings
           cargo test --locked -p marty-verification --features aamva-client,eudi-client --lib
           cargo test --locked -p marty-verification --no-default-features --features kms-only,python --lib bindings::chain::clock_tests
       - name: Qualify the isolated headless verifier consumer
+        if: matrix.check == 'workspace'
         shell: bash
         run: |
           set -euo pipefail
@@ -277,6 +285,7 @@ jobs:
           bash "$bundle/acceptance.sh" "$bundle"
 
       - name: Qualify the independent offline-chain headless example
+        if: matrix.check == 'workspace'
         shell: bash
         env:
           CARGO_TARGET_DIR: target/offline-chain-headless
@@ -630,7 +639,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [crates, protocols]
+        shard: [crates, protocols, verification]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -677,16 +686,24 @@ jobs:
           cargo test --locked -p marty-bindings --no-default-features --features ephemeral-session-keys ephemeral_session_module_exports_only_opaque_session_crypto
           cargo test --locked -p marty-bindings --no-default-features --features didcomm-encrypted-envelope encrypted_envelope_module_exposes_anoncrypt_only
           cargo check --locked -p marty-bindings
-      - name: Exercise protocol features
-        if: matrix.shard == 'protocols'
+      - name: Exercise verification features
+        if: matrix.shard == 'verification'
         run: |
           cargo build --locked -p marty-verification --no-default-features
           cargo build --locked -p marty-verification
           cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib
+          cargo check --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi
+          cargo test --locked -p marty-verification --features test-fixtures
+      - name: Exercise protocol features
+        if: matrix.shard == 'protocols'
+        shell: bash
+        run: |
           # The required KMS Role and Public-Key Graphs job owns the repeated issuer,
           # verifier and DIDComm checks, and OID4VCI lint without default features.
-          cargo check --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi
-          USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,mso_mdoc,zk_mdoc --lib formats::zk_mdoc::tests::test_sign_zk_mdoc_with_signer_produces_zk_mdoc -- --exact
+          USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features \
+            --features kms-only,issuer,mso_mdoc,zk_mdoc --lib formats::zk_mdoc::tests:: \
+            | tee "$RUNNER_TEMP/zk-mdoc-predicate-tests.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/zk-mdoc-predicate-tests.log"
           USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features --features verifier,zk_mdoc --lib
           USE_ZK_MOCK=1 cargo clippy --locked -p marty-oid4vci --no-default-features --features verifier,zk_mdoc --lib -- -D warnings
           cargo test --locked -p marty-didcomm --no-default-features --features did_key,did_web,did_peer,did_jwk,encrypted-envelope
@@ -736,7 +753,6 @@ jobs:
             printf '%s\n' "$kms_bindings_tree"
             exit 1
           fi
-          cargo test --locked -p marty-verification --features test-fixtures
           cargo check --locked -p marty-oid4vci --no-default-features
           cargo test --locked -p marty-oid4vci
           cargo check --locked -p marty-oid4vci --no-default-features --features issuer

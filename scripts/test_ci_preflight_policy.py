@@ -88,6 +88,7 @@ class PreflightPolicyTests(unittest.TestCase):
         )[0]
         self.assertIn(
             "      - name: Check full biometric inference stack\n"
+            "        if: matrix.check == 'workspace'\n"
             "        run: cargo check --locked -p marty-biometrics --no-default-features --features full\n",
             lint,
         )

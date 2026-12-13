@@ -1312,15 +1312,49 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             if condition:
                 actual_conditions[name.strip().removeprefix("- name: ")] = condition.removeprefix("if: ")
         self.assertEqual(actual_conditions, lane_conditions)
-        for required_step in (
-            "Run clippy",
-            "Check full biometric inference stack",
-            "Exercise the trust-list clients",
+
+        self.assertEqual(
+            lint.split("    strategy:\n", 1)[1].split("    env:\n", 1)[0],
+            "      fail-fast: false\n"
+            "      matrix:\n"
+            "        check: [workspace, trust-lists]\n",
+        )
+        lint_steps = check_release_contract._workflow_step_blocks(lint)
+        lint_conditions = {
+            "Run clippy": "workspace",
+            "Check full biometric inference stack": "workspace",
+            "Exercise the trust-list clients": "trust-lists",
+            "Qualify the isolated headless verifier consumer": "workspace",
+            "Qualify the independent offline-chain headless example": "workspace",
+        }
+        for name, lane in lint_conditions.items():
+            step, = [step for step in lint_steps if step.startswith(f"      - name: {name}\n")]
+            self.assertIn(f"\n        if: matrix.check == '{lane}'\n", step)
+
+    def test_protected_verification_and_zk_checks_have_required_owners(self) -> None:
+        workflow = self.workflow()
+        feature = workflow.split("\n  feature-matrix:\n", 1)[1].split(
+            "\n  feature-combinations:\n", 1
+        )[0]
+        self.assertIn("        shard: [crates, protocols, verification]", feature)
+        verification = feature.split("      - name: Exercise verification features\n", 1)[1].split(
+            "      - name: Exercise protocol features\n", 1
+        )[0]
+        self.assertIn("        if: matrix.shard == 'verification'\n", verification)
+        for command in (
+            "cargo build --locked -p marty-verification --no-default-features",
+            "cargo build --locked -p marty-verification",
+            "cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib",
+            "cargo check --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi",
+            "cargo test --locked -p marty-verification --features test-fixtures",
         ):
-            step = lint.split(f"      - name: {required_step}\n", 1)[1].split(
-                "\n      - name:", 1
-            )[0]
-            self.assertNotIn("\n        if:", step)
+            self.assertEqual(feature.count(f"          {command}\n"), 1)
+            self.assertIn(f"          {command}\n", verification)
+        protocol = feature.split("      - name: Exercise protocol features\n", 1)[1]
+        self.assertIn("        if: matrix.shard == 'protocols'\n        shell: bash\n", protocol)
+        self.assertIn("--lib formats::zk_mdoc::tests:: \\", protocol)
+        self.assertIn(r"grep -Eq '^test result: ok\. [1-9][0-9]* passed;'", protocol)
+        self.assertNotIn("test_sign_zk_mdoc_with_signer_produces_zk_mdoc", workflow)
 
     def test_required_wasm_job_owns_serial_fallback(self) -> None:
         workflow = self.workflow()
