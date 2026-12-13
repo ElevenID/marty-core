@@ -51,7 +51,7 @@ impl CertificateValidationPolicy {
         if self.min_key_size_rsa == 0 || self.min_key_size_ec == 0 || self.max_chain_depth == 0 {
             return Err("Certificate key sizes and chain depth must be positive".into());
         }
-        if self.allowed_algorithms.is_empty() {
+        if self.allowed_algorithms.is_empty() || self.allowed_algorithms.len() > 128 {
             return Err("Certificate policy requires an algorithm allowlist".into());
         }
         for algorithm in &self.allowed_algorithms {
@@ -75,7 +75,7 @@ impl CertificateValidationPolicy {
                 ));
             }
         }
-        if self.max_clock_skew_seconds > 3_600 {
+        if self.max_clock_skew_seconds > 3600 {
             return Err("Certificate clock skew exceeds the protocol's one-hour bound".into());
         }
         Ok(())

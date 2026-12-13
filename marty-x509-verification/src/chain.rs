@@ -416,12 +416,8 @@ impl ChainValidator {
                         Ok(false) => {} // Not revoked
                         Ok(true) => {
                             let msg = format!("Certificate {} is revoked", i);
-                            if self.policy.is_some() || self.config.revocation_mode == "hard_fail" {
-                                result.valid = false;
-                                result.errors.push(msg);
-                            } else {
-                                result.warnings.push(msg);
-                            }
+                            result.valid = false;
+                            result.errors.push(msg);
                         }
                         Err(e) => {
                             let msg =
@@ -459,12 +455,8 @@ impl ChainValidator {
                         Ok(false) => {}
                         Ok(true) => {
                             let message = format!("Certificate {index} is revoked by OCSP");
-                            if self.policy.is_some() || self.config.revocation_mode == "hard_fail" {
-                                result.valid = false;
-                                result.errors.push(message);
-                            } else {
-                                result.warnings.push(message);
-                            }
+                            result.valid = false;
+                            result.errors.push(message);
                         }
                         Err(error) => {
                             let message =
@@ -601,6 +593,23 @@ impl ChainValidator {
             }
             for certificate in chain {
                 policy.check_public_key(certificate)?;
+            }
+            if self.directly_pinned
+                && policy.certificate_policy.direct_pin_self_signature
+                    == DirectPinSelfSignature::Require
+            {
+                if target.tbs_certificate.subject != target.tbs_certificate.issuer {
+                    return Err(
+                        "Pinned target does not have the required self-issued identity".into(),
+                    );
+                }
+                let encoded = target.to_der().map_err(|error| error.to_string())?;
+                if !marty_crypto::certificate::verify_certificate_signature(&encoded, &encoded)
+                    .map_err(|error| error.to_string())?
+                {
+                    return Err("Pinned target self-signature is invalid".into());
+                }
+                policy.check_signature_algorithm(target)?;
             }
             for certificate in chain.iter().skip(1) {
                 let usage = certificate
@@ -866,7 +875,7 @@ impl ChainValidator {
     ) -> Result<bool, String> {
         let now = now
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| "Revocation observation precedes Unix epoch")?
+            .map_err(|_| "Revocation time precedes Unix epoch")?
             .as_secs();
         let cert_der = cert
             .to_der()
@@ -890,11 +899,14 @@ impl ChainValidator {
                 let issuer_der = issuer
                     .to_der()
                     .map_err(|e| format!("Failed to encode CRL issuer: {e}"))?;
-                match marty_crypto::crl::validate_crl_for_certificate_at(
+                match marty_crypto::crl::validate_crl_for_certificate_at_with_skew(
                     crl_der,
                     &cert_der,
                     &issuer_der,
                     now,
+                    self.policy
+                        .as_ref()
+                        .map_or(300, |policy| u64::from(policy.max_clock_skew_seconds)),
                 ) {
                     Ok(status) => {
                         valid_evidence = true;
@@ -924,7 +936,7 @@ impl ChainValidator {
     ) -> Result<bool, String> {
         let now = now
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| "Revocation observation precedes Unix epoch")?
+            .map_err(|_| "Revocation time precedes Unix epoch")?
             .as_secs();
         let cert_der = cert
             .to_der()
@@ -948,11 +960,14 @@ impl ChainValidator {
                 let issuer_der = issuer
                     .to_der()
                     .map_err(|error| format!("Failed to encode OCSP issuer: {error}"))?;
-                match marty_crypto::ocsp::validate_ocsp_response_at(
+                match marty_crypto::ocsp::validate_ocsp_response_at_with_skew(
                     response_der,
                     &cert_der,
                     &issuer_der,
                     now,
+                    self.policy
+                        .as_ref()
+                        .map_or(300, |policy| u64::from(policy.max_clock_skew_seconds)),
                 ) {
                     Ok(response) => match response.cert_status {
                         marty_crypto::ocsp::OcspCertStatus::Good => valid_good_evidence = true,
@@ -1003,6 +1018,7 @@ fn validate_exact_pin_constraints(
     path: &certval::CertificationPath,
     results: &mut certval::CertificationPathResults,
 ) -> certval::Result<()> {
+    use certval::ExtensionProcessing;
     certval::check_validity(environment, settings, path, results)?;
     certval::check_excluded_keys(environment, settings, path, results)?;
     certval::check_key_sizes(environment, settings, path, results)?;
@@ -1018,8 +1034,14 @@ fn validate_exact_pin_constraints(
     // A direct document-signer pin has no hostname/issuer-name selection step.
     // Generic critical processing below still decodes these name extensions.
     let mut processed = results.get_processed_extensions();
-    processed.insert(der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.17"));
-    processed.insert(der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.18"));
+    for oid in [
+        der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.17"),
+        der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.18"),
+    ] {
+        // Decode before recording processing; exact pin identity does not use names.
+        path.target.get_extension(&oid)?;
+        processed.insert(oid);
+    }
     results.set_processed_extensions(processed);
     certval::check_critical_extensions(environment, settings, path, results)?;
     results.set_validation_status(certval::PathValidationStatus::Valid);
@@ -1103,6 +1125,74 @@ mod tests {
             .unwrap();
         assert!(result.valid, "configured issuer: {:?}", result.errors);
         assert_eq!(result.chain_depth, 1);
+    }
+
+    #[test]
+    fn governed_pin_checks_authenticated_ocsp_at_the_selected_clock() {
+        use crate::policy::{
+            CertificateRolePolicy, CertificateValidationPolicy, DirectPinSelfSignature,
+            TrustAnchorTreatment,
+        };
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../marty-crypto/tests/fixtures/ocsp_authenticated_public.json"
+        ))
+        .unwrap();
+        let decode = |field: &str| {
+            let value = fixture[field].as_str().unwrap();
+            (0..value.len())
+                .step_by(2)
+                .map(|offset| u8::from_str_radix(&value[offset..offset + 2], 16).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let leaf = decode("leaf_der_hex");
+        let root = decode("issuer_der_hex");
+        let mut policy = CertificateValidationPolicy {
+            allowed_algorithms: vec!["ES256".into()],
+            min_key_size_rsa: 2048,
+            min_key_size_ec: 256,
+            require_key_usage: true,
+            max_chain_depth: 2,
+            allow_self_signed: false,
+            max_clock_skew_seconds: 0,
+            certificate_policy: CertificateRolePolicy {
+                trust_anchor_validity: TrustAnchorTreatment::Always,
+                trust_anchor_constraints: TrustAnchorTreatment::Always,
+                direct_pin_self_signature: DirectPinSelfSignature::NotRequired,
+            },
+        };
+        let config = ChainValidatorConfig {
+            check_ocsp: true,
+            revocation_mode: "soft_fail".into(),
+            validation_moment: Some(
+                UNIX_EPOCH + Duration::from_secs(fixture["valid_at_unix"].as_u64().unwrap()),
+            ),
+            ..Default::default()
+        };
+        let mut validator = ChainValidator::with_policy(config.clone(), policy.clone()).unwrap();
+        validator.add_trust_anchor_der(&leaf).unwrap();
+        validator
+            .add_ocsp_response_der(&decode("good_response_der_hex"))
+            .unwrap();
+        let chain = [leaf.clone(), root.clone()];
+        let good = validator.validate_pinned_chain_der(&chain).unwrap();
+        assert!(good.valid && good.warnings.is_empty(), "{good:?}");
+        validator.ocsp_responses = vec![decode("revoked_response_der_hex")];
+        assert!(!validator.validate_pinned_chain_der(&chain).unwrap().valid);
+        policy.certificate_policy.direct_pin_self_signature = DirectPinSelfSignature::Require;
+        let mut strict = ChainValidator::with_policy(config, policy).unwrap();
+        strict.add_trust_anchor_der(&leaf).unwrap();
+        strict
+            .add_ocsp_response_der(&decode("good_response_der_hex"))
+            .unwrap();
+        let rejected = strict.validate_pinned_chain_der(&chain).unwrap();
+        assert!(
+            !rejected.valid
+                && rejected
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("self-issued")),
+            "{rejected:?}"
+        );
     }
 
     #[test]
