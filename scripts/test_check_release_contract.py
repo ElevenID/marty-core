@@ -1216,7 +1216,7 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         self.assertNotIn("          targets: wasm32-unknown-unknown", preflight)
         self.assertIn("          components: clippy", kms)
         self.assertIn("          components: clippy", lint)
-        self.assertIn("          targets: wasm32-unknown-unknown", lint)
+        self.assertNotIn("          targets: wasm32-unknown-unknown", lint)
         self.assertEqual(
             workflow.count("      - name: Enforce exact KMS role and public-key graphs"),
             1,
@@ -1264,7 +1264,6 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             self.assertIn(command, kms)
         for step in (
             "Run clippy",
-            "Check OID4VCI WASM serial fallback contract",
             "Exercise the trust-list clients",
         ):
             self.assertEqual(workflow.count(f"      - name: {step}"), 1)
@@ -1297,13 +1296,27 @@ class CorePreflightSplitContractTests(unittest.TestCase):
                 self.assertNotIn("\n        if:", step)
         for required_step in (
             "Run clippy",
-            "Check OID4VCI WASM serial fallback contract",
             "Exercise the trust-list clients",
         ):
             step = lint.split(f"      - name: {required_step}\n", 1)[1].split(
                 "\n      - name:", 1
             )[0]
             self.assertNotIn("\n        if:", step)
+
+    def test_required_wasm_job_owns_serial_fallback(self) -> None:
+        workflow = self.workflow()
+        step = check_release_contract.OID4VCI_SERIAL_FALLBACK_STEP
+        self.assertEqual(workflow.count(step), 1)
+        browser = workflow.split("\n  oid4vci-wasm-security:\n", 1)[1].split(
+            "\n  crypto-wasm-security:\n", 1
+        )[0]
+        self.assertIn(step, browser)
+        for replaced in ("", step.replace("        shell: bash", "        if: ${{ false }}\n        shell: bash")):
+            with self.subTest(replaced=replaced):
+                errors = check_release_contract.check_wasm_security_cache_setup(
+                    workflow.replace(step, replaced)
+                )
+                self.assertTrue(any("must run the exact OID4VCI serial fallback contract" in error for error in errors))
 
     def test_gate_rejects_dropped_parallel_job_results(self) -> None:
         workflow = self.workflow()
