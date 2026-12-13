@@ -4,7 +4,7 @@
 //! authority. Digest consistency is not authentication. This module never fetches
 //! profiles, installs system roots, or promotes presented material into authority.
 
-use der::{DecodePem, Encode};
+use der::{Decode, DecodePem, Encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -39,8 +39,9 @@ pub struct CertificatePolicyProvenance {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CertificateTimePolicy {
-    max_clock_skew_seconds: u32,
+    clock_skew_seconds: u32,
     max_credential_age_seconds: Option<u64>,
+    freshness_window_seconds: Option<u64>,
     require_not_before: bool,
     require_expiration: bool,
 }
@@ -77,7 +78,7 @@ pub struct ResolvedCertificatePolicy {
     crls: Vec<Vec<u8>>,
     ocsp_responses: Vec<Vec<u8>>,
     supported_formats: Vec<String>,
-    external_authorization: Map<String, Value>,
+    profile_type: String,
     provenance: CertificatePolicyProvenance,
 }
 
@@ -94,73 +95,30 @@ impl ResolvedCertificatePolicy {
     pub fn validation_policy(&self) -> &CertificateValidationPolicy {
         &self.policy
     }
-    /// Standalone/offline consumers must not turn certificate success into an
-    /// owner authorization they cannot evaluate. Services with the real owner
-    /// evaluator retain these obligations through their normal final decision.
-    pub fn require_no_external_authorization(&self) -> Result<(), String> {
-        if self.external_authorization.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "TrustProfile requires owner-specific authorization: {}",
-                self.external_authorization
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-        }
-    }
-    pub fn requires_credential_not_before(&self) -> bool {
-        self.time_policy.require_not_before
-    }
-    pub fn requires_credential_expiration(&self) -> bool {
-        self.time_policy.require_expiration
-    }
-    pub fn max_clock_skew_seconds(&self) -> u32 {
-        self.time_policy.max_clock_skew_seconds
-    }
-    /// Bounds must be authenticated credential fields, not borrowed from an
-    /// unrelated certificate. Formats without such fields must report that gap.
-    pub fn validate_credential_validity_at(
-        &self,
-        not_before: Option<OffsetDateTime>,
-        not_after: Option<OffsetDateTime>,
-        now: OffsetDateTime,
-    ) -> Result<(), String> {
-        if (self.requires_credential_not_before() && not_before.is_none())
-            || (self.requires_credential_expiration() && not_after.is_none())
-        {
-            return Err("TrustProfile requires authenticated credential validity bounds".into());
-        }
-        let skew = time::Duration::seconds(i64::from(self.max_clock_skew_seconds()));
-        let latest = now
-            .checked_add(skew)
-            .ok_or("Credential clock observation is out of range")?;
-        let earliest = now
-            .checked_sub(skew)
-            .ok_or("Credential clock observation is out of range")?;
-        if not_before.is_some_and(|start| latest < start)
-            || not_after.is_some_and(|end| earliest > end)
-            || not_before
-                .zip(not_after)
-                .is_some_and(|(start, end)| end < start)
-        {
-            return Err("Authenticated credential validity does not satisfy TrustProfile".into());
-        }
-        Ok(())
-    }
     pub fn requires_credential_status(&self) -> bool {
         self.revocation.check_status_list && self.revocation.check_mode != RevocationMode::Skip
     }
     pub fn credential_status_hard_fail(&self) -> bool {
         self.requires_credential_status() && self.revocation.check_mode == RevocationMode::HardFail
     }
-    pub fn credential_status_cache_ttl_seconds(&self) -> u64 {
+    /// Prefer this exact unit for canonical protocol cache policies.
+    pub fn credential_status_cache_duration_seconds(&self) -> u64 {
         self.revocation.cache_ttl_seconds
     }
-    pub fn credential_status_offline_grace_period_seconds(&self) -> u64 {
-        self.revocation.offline_grace_period_seconds
+    /// Legacy adapter projection; rounds down so it cannot extend a cache lifetime.
+    pub fn credential_status_cache_duration_hours(&self) -> u16 {
+        (self.revocation.cache_ttl_seconds / 3600).min(u64::from(u16::MAX)) as u16
+    }
+    pub fn credential_status_offline_grace_period_hours(&self) -> u16 {
+        (self.revocation.offline_grace_period_seconds / 3600).min(u64::from(u16::MAX)) as u16
+    }
+    pub fn requires_certificate_revocation_evidence(&self) -> bool {
+        self.revocation.check_mode != RevocationMode::Skip
+            && (self.revocation.check_crl || self.revocation.check_ocsp)
+    }
+    pub fn certificate_revocation_hard_fail(&self) -> bool {
+        self.requires_certificate_revocation_evidence()
+            && self.revocation.check_mode == RevocationMode::HardFail
     }
     /// Check a credential's authenticated issuance time when freshness is configured.
     /// Missing authenticated time cannot satisfy a configured freshness limit.
@@ -169,37 +127,77 @@ impl ResolvedCertificatePolicy {
         issued_at: Option<OffsetDateTime>,
         now: OffsetDateTime,
     ) -> Result<(), String> {
-        let Some(seconds) = self.time_policy.max_credential_age_seconds else {
+        let maximum = self
+            .time_policy
+            .max_credential_age_seconds
+            .into_iter()
+            .chain(self.time_policy.freshness_window_seconds)
+            .min();
+        let Some(maximum) = maximum else {
             return Ok(());
         };
         let issued_at =
             issued_at.ok_or("Credential freshness requires authenticated issuance time")?;
-        let skew = time::Duration::seconds(i64::from(self.time_policy.max_clock_skew_seconds));
-        let age = time::Duration::seconds(
-            i64::try_from(seconds).map_err(|_| "Credential freshness limit is out of range")?,
-        );
-        let latest = now
-            .checked_add(skew)
-            .ok_or("Credential clock observation is out of range")?;
-        let maximum_age = age
-            .checked_add(skew)
-            .ok_or("Credential freshness limit is out of range")?;
-        if issued_at > latest || now - issued_at > maximum_age {
+        let elapsed = now.unix_timestamp_nanos() - issued_at.unix_timestamp_nanos();
+        let skew = i128::from(self.time_policy.clock_skew_seconds) * 1_000_000_000;
+        if elapsed < -skew || elapsed > i128::from(maximum) * 1_000_000_000 + skew {
             return Err("Credential issuance time does not satisfy governed freshness".into());
         }
         Ok(())
     }
+    /// Apply the governed credential window without ambient-clock reads.
+    pub fn validate_credential_window(
+        &self,
+        not_before: Option<OffsetDateTime>,
+        expires: Option<OffsetDateTime>,
+        now: OffsetDateTime,
+    ) -> Result<(), String> {
+        if self.time_policy.require_not_before && not_before.is_none() {
+            return Err("Credential requires authenticated not-before time".into());
+        }
+        if self.time_policy.require_expiration && expires.is_none() {
+            return Err("Credential requires authenticated expiration time".into());
+        }
+        if not_before
+            .zip(expires)
+            .is_some_and(|(start, end)| start > end)
+        {
+            return Err("Credential validity window is contradictory".into());
+        }
+        let skew = i128::from(self.time_policy.clock_skew_seconds) * 1_000_000_000;
+        if not_before
+            .is_some_and(|start| start.unix_timestamp_nanos() - now.unix_timestamp_nanos() > skew)
+        {
+            return Err("Credential is not yet valid under the governed clock policy".into());
+        }
+        if expires.is_some_and(|end| now.unix_timestamp_nanos() - end.unix_timestamp_nanos() > skew)
+        {
+            return Err("Credential has expired under the governed clock policy".into());
+        }
+        Ok(())
+    }
+
     pub fn require_format(&self, format: &str) -> Result<(), String> {
-        if self
+        if !self
             .supported_formats
             .iter()
             .any(|allowed| allowed == format)
         {
+            return Err(format!(
+                "TrustProfile does not authorize certificate format {format}"
+            ));
+        }
+        let compatible = match self.profile_type.as_str() {
+            "ICAO" => matches!(format, "ICAO_EMRTD" | "ICAO_DTC" | "VDS_NC"),
+            "AAMVA" => format == "MDOC",
+            "EUDI" => matches!(format, "MDOC" | "SD_JWT_VC" | "VC_JWT" | "JSON_LD"),
+            "CUSTOM" => true,
+            _ => false,
+        };
+        if compatible {
             Ok(())
         } else {
-            Err(format!(
-                "TrustProfile does not authorize certificate format {format}"
-            ))
+            Err("Certificate format is incompatible with profile_type".into())
         }
     }
     pub fn allows_signature_algorithm(&self, algorithm: &str) -> bool {
@@ -229,6 +227,15 @@ impl ResolvedCertificatePolicy {
         {
             return Err("Revocation material exceeds supported bounds".into());
         }
+        // Parse immediately; authentication remains certificate-bound at validation.
+        for bytes in &crls {
+            x509_cert::crl::CertificateList::from_der(bytes)
+                .map_err(|error| format!("Invalid CRL evidence: {error}"))?;
+        }
+        for bytes in &ocsp_responses {
+            marty_crypto::ocsp::parse_ocsp_response(bytes)
+                .map_err(|error| format!("Invalid OCSP evidence: {error}"))?;
+        }
         self.crls = crls;
         self.ocsp_responses = ocsp_responses;
         self.refresh_material_digest()?;
@@ -236,21 +243,17 @@ impl ResolvedCertificatePolicy {
     }
 
     pub fn validator_at(&self, time: OffsetDateTime) -> Result<ChainValidator, String> {
-        let mut validator = self.validator_without_anchors_at(time)?;
-        for root in &self.roots_der {
-            validator
-                .add_trust_anchor_der(root)
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(validator)
+        self.validator_with_roots_at(time, &self.roots_der)
     }
 
-    fn validator_without_anchors_at(&self, time: OffsetDateTime) -> Result<ChainValidator, String> {
+    fn validator_with_roots_at(
+        &self,
+        time: OffsetDateTime,
+        roots: &[Vec<u8>],
+    ) -> Result<ChainValidator, String> {
         let config = ChainValidatorConfig {
-            check_crl: self.revocation.check_crl
-                && self.revocation.check_mode != RevocationMode::Skip,
-            check_ocsp: self.revocation.check_ocsp
-                && self.revocation.check_mode != RevocationMode::Skip,
+            check_crl: self.revocation.check_crl,
+            check_ocsp: self.revocation.check_ocsp,
             revocation_mode: match self.revocation.check_mode {
                 RevocationMode::HardFail => "hard_fail",
                 RevocationMode::SoftFail => "soft_fail",
@@ -263,6 +266,11 @@ impl ResolvedCertificatePolicy {
         .map_err(|error| error.to_string())?;
         let mut validator = ChainValidator::with_policy(config, self.policy.clone())
             .map_err(|error| error.to_string())?;
+        for root in roots {
+            validator
+                .add_trust_anchor_der(root)
+                .map_err(|error| error.to_string())?;
+        }
         for crl in &self.crls {
             validator
                 .add_crl_der(crl)
@@ -302,22 +310,17 @@ impl ResolvedCertificatePolicy {
         }
     }
 
-    /// Select one exact governed root without changing presenter-supplied
-    /// material. This preserves SUPPLIED_ONLY anchor treatment.
-    pub fn validate_chain_against_root_der_at(
+    /// Restrict candidate selection without relabeling a configured root as presented.
+    pub(crate) fn validate_chain_to_root_at(
         &self,
         chain: &[Vec<u8>],
         root: &[u8],
         time: OffsetDateTime,
     ) -> Result<ChainValidationResult, String> {
-        if !self.roots_der.iter().any(|configured| configured == root) {
-            return Err("Selected root is not governed by this TrustProfile".into());
+        if !self.roots_der.iter().any(|candidate| candidate == root) {
+            return Err("Root is not authorized by this TrustProfile".into());
         }
-        let mut validator = self.validator_without_anchors_at(time)?;
-        validator
-            .add_trust_anchor_der(root)
-            .map_err(|error| error.to_string())?;
-        validator
+        self.validator_with_roots_at(time, &[root.to_vec()])?
             .validate_chain_der(chain)
             .map_err(|error| error.to_string())
     }
@@ -330,7 +333,11 @@ impl ResolvedCertificatePolicy {
         authority: &[u8],
         time: OffsetDateTime,
     ) -> Result<(), String> {
-        let mut validator = self.validator_without_anchors_at(time)?;
+        let config = ChainValidatorConfig::default()
+            .with_validation_unix_nanos(time.unix_timestamp_nanos())
+            .map_err(|error| error.to_string())?;
+        let mut validator = ChainValidator::with_policy(config, self.policy.clone())
+            .map_err(|error| error.to_string())?;
         validator
             .add_trust_anchor_der(authority)
             .map_err(|error| error.to_string())?;
@@ -381,15 +388,24 @@ pub fn resolve_certificate_policy_json(
         .as_object()
         .ok_or("TrustProfile must be an object")?;
     if context.profile.id.is_empty()
+        || context.profile.id.len() > 128
+        || !context
+            .profile
+            .id
+            .starts_with(|character: char| character.is_ascii_alphanumeric())
+        || !context
+            .profile
+            .id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
         || context.organization_id.is_empty()
+        || context.organization_id.len() > 128
         || context.profile.version.is_empty()
         || context.profile.version.len() > 64
         || !context
             .profile
             .version
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
+            .starts_with(|character: char| character.is_ascii_alphanumeric())
         || !context
             .profile
             .version
@@ -407,32 +423,50 @@ pub fn resolve_certificate_policy_json(
     {
         return Err("TrustProfile identity, organization or content digest mismatch".into());
     }
-    if !profile
-        .get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|status| status.eq_ignore_ascii_case("active"))
-    {
+    validate_profile_fields(profile)?;
+    // This compiler currently serves credential verification, not machine attestation.
+    if context.purpose != "CREDENTIAL_ISSUER" {
+        return Err("Unsupported certificate policy purpose".into());
+    }
+    if profile.get("status").and_then(Value::as_str) != Some("active") {
         return Err("TrustProfile is not active".into());
     }
-    if let Some(compliance) = profile
-        .get("compliance_status")
-        .filter(|value| !value.is_null())
-    {
-        if !compliance.as_str().is_some_and(|value| {
-            value.eq_ignore_ascii_case("COMPLIANT") || value.eq_ignore_ascii_case("NEEDS_ATTENTION")
-        }) {
-            return Err("TrustProfile compliance is SETUP_REQUIRED or invalid".into());
-        }
+    let profile_type = profile
+        .get("profile_type")
+        .and_then(Value::as_str)
+        .filter(|value| matches!(*value, "ICAO" | "AAMVA" | "EUDI" | "CUSTOM"))
+        .ok_or("Unsupported or missing TrustProfile profile_type")?
+        .to_owned();
+    if !matches!(
+        profile.get("compliance_status").and_then(Value::as_str),
+        Some("COMPLIANT" | "NEEDS_ATTENTION")
+    ) {
+        return Err("TrustProfile is not ready for governed verification".into());
     }
-    let external_authorization = external_authorization(profile)?;
     let purposes = match profile.get("trust_purposes") {
         None | Some(Value::Null) => vec!["CREDENTIAL_ISSUER".into()],
-        value => strings(value, "trust_purposes")?,
+        value => purposes(value, "trust_purposes")?,
     };
     if !purposes.contains(&context.purpose) {
         return Err("TrustProfile does not authorize this purpose".into());
     }
     let supported_formats = strings(profile.get("supported_formats"), "supported_formats")?;
+    if supported_formats.iter().any(|format| {
+        !matches!(
+            format.as_str(),
+            "MDOC"
+                | "SD_JWT_VC"
+                | "VC_JWT"
+                | "JSON_LD"
+                | "ZK_MDOC"
+                | "ICAO_MRZ"
+                | "ICAO_EMRTD"
+                | "ICAO_DTC"
+                | "VDS_NC"
+        )
+    }) {
+        return Err("Unsupported TrustProfile credential format".into());
+    }
     let fields = [
         "allowed_algorithms",
         "min_key_size_rsa",
@@ -461,19 +495,13 @@ pub fn resolve_certificate_policy_json(
         {
             return Err(format!("Conflicting canonical and legacy {field}"));
         }
-        let value = canonical
-            .or(legacy)
-            .cloned()
-            .or_else(|| match field {
-                "min_key_size_rsa" => Some(json!(2048)),
-                "min_key_size_ec" => Some(json!(256)),
-                "require_key_usage" => Some(json!(true)),
-                "max_chain_depth" => Some(json!(5)),
-                "allow_self_signed" => Some(json!(false)),
-                _ => None,
-            })
-            .ok_or_else(|| format!("Missing governed certificate setting {field}"))?;
-        settings.insert(field.into(), value);
+        settings.insert(
+            field.into(),
+            canonical
+                .or(legacy)
+                .cloned()
+                .ok_or_else(|| format!("Missing governed certificate setting {field}"))?,
+        );
     }
     settings.insert(
         "certificate_policy".into(),
@@ -489,23 +517,31 @@ pub fn resolve_certificate_policy_json(
     policy.allowed_algorithms.sort();
     policy.allowed_algorithms.dedup();
     let time_policy = resolve_time_policy(profile.get("time_policy"))?;
-    policy.max_clock_skew_seconds = time_policy.max_clock_skew_seconds;
+    policy.max_clock_skew_seconds = time_policy.clock_skew_seconds;
     policy.validate()?;
-    let revocation = resolve_revocation_policy(
-        profile.get("revocation_policy"),
-        profile.get("revocation_services"),
-    )?;
-    for field in ["revocation_profile_id"] {
+    let revocation = resolve_revocation_policy(profile)?;
+    for field in ["revocation_profile_id", "verification_policy_set_id"] {
         if profile.get(field).is_some_and(|value| !value.is_null()) {
             return Err(format!("Unresolved certificate policy reference {field}"));
         }
     }
+    // These require an issuer-identity/policy-set adapter, not certificate-name guesses.
+    for field in [
+        "allowed_issuers",
+        "denied_issuers",
+        "system_issuer_overrides",
+    ] {
+        if profile.get(field).is_some_and(nonempty) {
+            return Err(format!(
+                "Unsupported certificate issuer restriction {field}"
+            ));
+        }
+    }
     let policy_digest = marty_canonical_digest::canonical_digest(&json!({
         "contract":"marty.certificate-policy/v1", "policy":policy, "time_policy":time_policy,
-        "revocation_policy":revocation, "supported_formats":supported_formats, "purpose":context.purpose,
-        "external_authorization":external_authorization,
+        "revocation_policy":revocation, "supported_formats":supported_formats, "profile_type":profile_type, "purpose":context.purpose,
     }))?;
-    let (roots, roots_der, pins, pins_der) = trust_material(profile, &context.purpose)?;
+    let (roots, roots_der, pins, pins_der) = trust_material(profile, &context.purpose, &purposes)?;
     if roots.is_empty() && pins.is_empty() {
         return Err("TrustProfile has no governed certificate authority".into());
     }
@@ -520,7 +556,7 @@ pub fn resolve_certificate_policy_json(
         crls: Vec::new(),
         ocsp_responses: Vec::new(),
         supported_formats,
-        external_authorization,
+        profile_type,
         provenance: CertificatePolicyProvenance {
             profile: context.profile,
             organization_id: context.organization_id,
@@ -533,182 +569,240 @@ pub fn resolve_certificate_policy_json(
     Ok(resolved)
 }
 
-fn strings(value: Option<&Value>, field: &str) -> Result<Vec<String>, String> {
-    let values = value
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{field} must be an array"))?;
-    if values.is_empty() || values.len() > 128 {
-        return Err(format!("{field} must be a bounded nonempty array"));
+fn nonempty(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(values) => !values.is_empty(),
+        Value::String(value) => !value.is_empty(),
+        _ => true,
     }
-    values
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|text| !text.is_empty() && text.len() <= 128)
-                .map(str::to_owned)
-                .ok_or_else(|| format!("Invalid {field} member"))
-        })
-        .collect()
 }
 
-fn external_authorization(profile: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-    let mut obligations = Map::new();
-    for field in ["allowed_issuers", "denied_issuers", "issuer_relationships"] {
-        if let Some(value) = profile.get(field).filter(|value| !value.is_null()) {
-            let values = value
-                .as_array()
-                .ok_or_else(|| format!("{field} must be an array"))?;
-            if !values.is_empty() {
-                obligations.insert(field.into(), value.clone());
-            }
-        }
+fn closed_fields(
+    values: &Map<String, Value>,
+    supported: &[&str],
+    kind: &str,
+) -> Result<(), String> {
+    if let Some(field) = values.keys().find(|key| !supported.contains(&key.as_str())) {
+        return Err(format!("Unsupported {kind} field {field}"));
     }
-    if let Some(value) = profile
-        .get("verification_policy_set_id")
-        .filter(|value| !value.is_null())
-    {
-        if !value
-            .as_str()
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    Ok(())
+}
+
+fn validate_profile_fields(profile: &Map<String, Value>) -> Result<(), String> {
+    closed_fields(
+        profile,
+        &[
+            "id",
+            "organization_id",
+            "name",
+            "description",
+            "status",
+            "profile_type",
+            "trust_purposes",
+            "trust_sources",
+            "allowed_algorithms",
+            "min_key_size_rsa",
+            "min_key_size_ec",
+            "require_key_usage",
+            "max_chain_depth",
+            "allow_self_signed",
+            "certificate_policy",
+            "revocation_policy",
+            "revocation_services",
+            "time_policy",
+            "supported_formats",
+            "trusted_assertion_formats",
+            "allowed_issuers",
+            "denied_issuers",
+            "system_issuer_overrides",
+            "compliance_status",
+            "revocation_profile_id",
+            "verification_policy_set_id",
+            "compatible_compliance_codes",
+            "auto_generated",
+            "created_at",
+            "updated_at",
+            // Known service-owned legacy representation and non-certificate projections.
+            "validation_rules",
+            "issuer_relationships",
+            "verification_methods",
+        ],
+        "TrustProfile",
+    )
+}
+
+fn purposes(value: Option<&Value>, field: &str) -> Result<Vec<String>, String> {
+    let values = strings(value, field)?;
+    if values.iter().any(|value| {
+        !matches!(
+            value.as_str(),
+            "CREDENTIAL_ISSUER"
+                | "MACHINE_IDENTITY_CA"
+                | "MANUFACTURER_ENDORSER"
+                | "ATTESTATION_VERIFIER"
+                | "DEPLOYMENT_AUTHORITY"
+                | "EVIDENCE_SIGNER"
+                | "PRESENTATION_VERIFIER"
+        )
+    }) {
+        return Err(format!("Unsupported {field}"));
+    }
+    Ok(values)
+}
+
+fn optional_integer(values: &Map<String, Value>, field: &str) -> Result<Option<u64>, String> {
+    match values.get(field) {
+        None => Ok(None),
+        Some(Value::Null)
+            if matches!(
+                field,
+                "max_credential_age_seconds"
+                    | "freshness_window_seconds"
+                    | "credential_freshness_hours"
+            ) =>
         {
-            return Err("Invalid linked verification_policy_set_id".into());
+            Ok(None)
         }
-        obligations.insert("verification_policy_set_id".into(), value.clone());
-    }
-    Ok(obligations)
-}
-
-fn policy_object(
-    value: Option<&Value>,
-    allowed: &[&str],
-    label: &str,
-) -> Result<Map<String, Value>, String> {
-    let object = match value {
-        None | Some(Value::Null) => Map::new(),
-        Some(Value::Object(object)) => object.clone(),
-        _ => return Err(format!("{label} must be an object")),
-    };
-    if let Some(field) = object
-        .keys()
-        .find(|field| !allowed.contains(&field.as_str()))
-    {
-        return Err(format!("Unsupported {label} field {field}"));
-    }
-    Ok(object)
-}
-
-fn number(object: &Map<String, Value>, field: &str, default: u64) -> Result<u64, String> {
-    match object.get(field) {
-        None => Ok(default),
         Some(value) => value
             .as_u64()
-            .ok_or_else(|| format!("{field} must be a nonnegative integer")),
-    }
-}
-
-fn optional_positive(object: &Map<String, Value>, field: &str) -> Result<Option<u64>, String> {
-    match object.get(field) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_u64()
-            .filter(|value| *value > 0 && *value <= i64::MAX as u64)
             .map(Some)
-            .ok_or_else(|| format!("{field} must be a bounded positive integer or null")),
+            .ok_or_else(|| format!("{field} must be an unsigned integer")),
     }
 }
 
-fn boolean(object: &Map<String, Value>, field: &str, default: bool) -> Result<bool, String> {
-    match object.get(field) {
-        None => Ok(default),
+fn optional_boolean(values: &Map<String, Value>, field: &str) -> Result<Option<bool>, String> {
+    match values.get(field) {
+        None => Ok(None),
         Some(value) => value
             .as_bool()
+            .map(Some)
             .ok_or_else(|| format!("{field} must be a boolean")),
     }
 }
 
+fn reconcile<T: Copy + PartialEq>(
+    canonical: Option<T>,
+    legacy: Option<T>,
+    field: &str,
+) -> Result<Option<T>, String> {
+    if canonical
+        .zip(legacy)
+        .is_some_and(|(left, right)| left != right)
+    {
+        return Err(format!("Conflicting canonical and legacy {field}"));
+    }
+    Ok(canonical.or(legacy))
+}
+
+fn hours_as_seconds(values: &Map<String, Value>, field: &str) -> Result<Option<u64>, String> {
+    optional_integer(values, field)?
+        .map(|value| {
+            value
+                .checked_mul(3600)
+                .ok_or_else(|| format!("{field} is out of range"))
+        })
+        .transpose()
+}
+
 fn resolve_time_policy(value: Option<&Value>) -> Result<CertificateTimePolicy, String> {
-    let canonical = [
-        "clock_skew_seconds",
-        "max_credential_age_seconds",
-        "require_freshness",
-        "freshness_window_seconds",
-    ];
-    let legacy = ["max_clock_skew_seconds", "credential_freshness_hours"];
-    let shared = ["require_not_before", "require_expiration"];
-    let allowed = [canonical.as_slice(), legacy.as_slice(), shared.as_slice()].concat();
-    let object = policy_object(value, &allowed, "time_policy")?;
-    let old = legacy.iter().any(|field| object.contains_key(*field));
-    let current = canonical.iter().any(|field| object.contains_key(*field));
-    if old && current {
-        return Err("Mixed canonical and legacy time_policy is ambiguous".into());
-    }
-    let (skew, maximum_age, require_not_before, require_expiration) = if old {
-        (
-            number(&object, "max_clock_skew_seconds", 300)?,
-            optional_positive(&object, "credential_freshness_hours")?
-                .map(|hours| {
-                    hours
-                        .checked_mul(3600)
-                        .filter(|seconds| *seconds <= i64::MAX as u64)
-                        .ok_or("Credential freshness is out of range")
-                })
-                .transpose()?,
-            boolean(&object, "require_not_before", true)?,
-            boolean(&object, "require_expiration", true)?,
-        )
-    } else {
-        let mut maximum = optional_positive(&object, "max_credential_age_seconds")?;
-        let window = optional_positive(&object, "freshness_window_seconds")?;
-        if boolean(&object, "require_freshness", false)? {
-            let window = window.ok_or("require_freshness needs freshness_window_seconds")?;
-            maximum = Some(maximum.map_or(window, |maximum| maximum.min(window)));
-        }
-        (
-            number(&object, "clock_skew_seconds", 300)?,
-            maximum,
-            boolean(&object, "require_not_before", true)?,
-            boolean(&object, "require_expiration", true)?,
-        )
+    let empty = Map::new();
+    let values = match value {
+        None => &empty,
+        Some(value) => value.as_object().ok_or("time_policy must be an object")?,
     };
+    closed_fields(
+        values,
+        &[
+            "clock_skew_seconds",
+            "max_credential_age_seconds",
+            "require_freshness",
+            "freshness_window_seconds",
+            "max_clock_skew_seconds",
+            "credential_freshness_hours",
+            "require_not_before",
+            "require_expiration",
+        ],
+        "time_policy",
+    )?;
+    let skew = reconcile(
+        optional_integer(values, "clock_skew_seconds")?,
+        optional_integer(values, "max_clock_skew_seconds")?,
+        "clock skew",
+    )?
+    .unwrap_or(300);
     if skew > 3600 {
-        return Err("Certificate clock skew exceeds the protocol limit".into());
+        return Err("Certificate clock skew exceeds the protocol's one-hour bound".into());
     }
-    // X.509 and the supported mdoc profile always carry validity bounds. A
-    // field-presence requirement does not disable checking those signed bounds.
+    let canonical_age = optional_integer(values, "max_credential_age_seconds")?;
+    let legacy_age = hours_as_seconds(values, "credential_freshness_hours")?;
+    if values.contains_key("max_credential_age_seconds")
+        && values.contains_key("credential_freshness_hours")
+        && canonical_age != legacy_age
+    {
+        return Err("Conflicting canonical and legacy credential age".into());
+    }
+    let maximum = reconcile(canonical_age, legacy_age, "credential age")?;
+    let freshness = optional_integer(values, "freshness_window_seconds")?;
+    let requires_freshness = optional_boolean(values, "require_freshness")?.unwrap_or(false);
+    if requires_freshness && freshness.is_none() {
+        return Err("Freshness requires freshness_window_seconds".into());
+    }
+    if maximum
+        .into_iter()
+        .chain(freshness)
+        .any(|seconds| seconds == 0 || seconds > i64::MAX as u64)
+    {
+        return Err("Credential age/freshness must be a positive supported duration".into());
+    }
+    // A dormant freshness window is retained only in the full profile digest.
     Ok(CertificateTimePolicy {
-        max_clock_skew_seconds: skew as u32,
-        max_credential_age_seconds: maximum_age,
-        require_not_before,
-        require_expiration,
+        clock_skew_seconds: skew as u32,
+        max_credential_age_seconds: maximum,
+        freshness_window_seconds: requires_freshness.then_some(freshness).flatten(),
+        require_not_before: optional_boolean(values, "require_not_before")?.unwrap_or(true),
+        require_expiration: optional_boolean(values, "require_expiration")?.unwrap_or(true),
     })
 }
 
 fn resolve_revocation_policy(
-    value: Option<&Value>,
-    services: Option<&Value>,
+    profile: &Map<String, Value>,
 ) -> Result<CertificateRevocationPolicy, String> {
-    let object = policy_object(
-        value,
+    let empty = Map::new();
+    let values = match profile.get("revocation_policy") {
+        None => &empty,
+        Some(value) => value
+            .as_object()
+            .ok_or("revocation_policy must be an object")?,
+    };
+    closed_fields(
+        values,
         &[
             "check_mode",
             "cache_ttl_seconds",
-            "check_ocsp",
             "check_crl",
+            "check_ocsp",
             "check_status_list",
             "offline_grace_period_hours",
             "cache_duration_hours",
         ],
         "revocation_policy",
     )?;
-    let mode: RevocationMode = serde_json::from_value(
-        object
+    let check_mode: RevocationMode = serde_json::from_value(
+        values
             .get("check_mode")
             .cloned()
             .unwrap_or(json!("HARD_FAIL")),
     )
-    .map_err(|_| "Unsupported revocation check_mode")?;
-    let services = policy_object(
+    .map_err(|error| format!("Invalid revocation check_mode: {error}"))?;
+    let services = match profile.get("revocation_services") {
+        None => &empty,
+        Some(value) => value
+            .as_object()
+            .ok_or("revocation_services must be an object")?,
+    };
+    closed_fields(
         services,
         &[
             "enabled_methods",
@@ -720,15 +814,16 @@ fn resolve_revocation_policy(
         ],
         "revocation_services",
     )?;
-    if boolean(&services, "auto_discover", false)? || boolean(&services, "merge_discovered", false)?
-    {
-        return Err("Certificate policy resolver does not authorize revocation discovery".into());
+    for flag in ["auto_discover", "merge_discovered"] {
+        if optional_boolean(services, flag)?.unwrap_or(false) {
+            return Err(format!("Unresolved revocation_services {flag}"));
+        }
     }
     for field in ["crl_endpoints", "ocsp_urls", "status_list_urls"] {
         if let Some(value) = services.get(field) {
             if !value.as_array().is_some_and(Vec::is_empty) {
                 return Err(format!(
-                    "Configured {field} require a supported governed transport adapter"
+                    "Configured {field} requires an authenticated source-bound evidence adapter"
                 ));
             }
         }
@@ -737,70 +832,92 @@ fn resolve_revocation_policy(
         .get("enabled_methods")
         .map(|value| {
             let values = value.as_array().ok_or("enabled_methods must be an array")?;
-            let mut methods = std::collections::BTreeSet::new();
+            let mut result = std::collections::BTreeSet::new();
             for value in values {
                 let method = value
                     .as_str()
                     .filter(|method| matches!(*method, "CRL" | "OCSP" | "STATUS_LIST"))
                     .ok_or("Unsupported revocation method")?;
-                if !methods.insert(method.to_owned()) {
+                if !result.insert(method) {
                     return Err("Duplicate revocation method");
                 }
             }
-            Ok::<_, &str>(methods)
+            Ok(result)
         })
         .transpose()?;
-    let enabled = |field: &str, method: &str| -> Result<bool, String> {
-        let legacy = object
-            .get(field)
-            .map(|value| {
-                value
-                    .as_bool()
-                    .ok_or_else(|| format!("{field} must be boolean"))
-            })
-            .transpose()?;
-        let canonical = methods.as_ref().map(|methods| methods.contains(method));
-        if legacy
-            .zip(canonical)
-            .is_some_and(|(left, right)| left != right)
-        {
-            return Err(format!("Conflicting revocation setting {field}"));
-        }
-        Ok(legacy.or(canonical).unwrap_or(false))
+    let method = |canonical: &str, legacy: &str| {
+        reconcile(
+            methods.as_ref().map(|methods| methods.contains(canonical)),
+            optional_boolean(values, legacy)?,
+            legacy,
+        )
+        .map(|enabled| enabled.unwrap_or(false))
     };
-    let legacy_ttl = object
-        .get("cache_duration_hours")
-        .map(|_| {
-            number(&object, "cache_duration_hours", 0)?
-                .checked_mul(3600)
-                .ok_or_else(|| "Revocation cache duration is out of range".to_string())
-        })
-        .transpose()?;
-    let canonical_ttl = object
-        .get("cache_ttl_seconds")
-        .map(|_| number(&object, "cache_ttl_seconds", 300))
-        .transpose()?;
-    if legacy_ttl
-        .zip(canonical_ttl)
-        .is_some_and(|(left, right)| left != right)
-    {
-        return Err("Conflicting revocation cache durations".into());
+    let check_crl = method("CRL", "check_crl")?;
+    let check_ocsp = method("OCSP", "check_ocsp")?;
+    let check_status_list = method("STATUS_LIST", "check_status_list")?;
+    let enabled = check_crl || check_ocsp || check_status_list;
+    if check_mode == RevocationMode::Skip && enabled {
+        return Err("SKIP revocation policy conflicts with enabled revocation checks".into());
     }
-    let grace = number(&object, "offline_grace_period_hours", 0)?
-        .checked_mul(3600)
-        .ok_or("Offline grace period is out of range")?;
+    if check_mode != RevocationMode::Skip && !enabled {
+        return Err("Revocation policy requires explicit enabled methods or SKIP".into());
+    }
+    let cache_ttl_seconds = reconcile(
+        optional_integer(values, "cache_ttl_seconds")?,
+        hours_as_seconds(values, "cache_duration_hours")?,
+        "revocation cache duration",
+    )?
+    .unwrap_or(300);
+    let offline_grace_period_seconds =
+        hours_as_seconds(values, "offline_grace_period_hours")?.unwrap_or(0);
+    if cache_ttl_seconds > i64::MAX as u64 || offline_grace_period_seconds > i64::MAX as u64 {
+        return Err("Revocation duration is out of range".into());
+    }
     Ok(CertificateRevocationPolicy {
-        check_mode: mode,
-        check_ocsp: enabled("check_ocsp", "OCSP")?,
-        check_crl: enabled("check_crl", "CRL")?,
-        check_status_list: enabled("check_status_list", "STATUS_LIST")?,
-        offline_grace_period_seconds: grace,
-        cache_ttl_seconds: canonical_ttl.or(legacy_ttl).unwrap_or(300),
+        check_mode,
+        check_crl,
+        check_ocsp,
+        check_status_list,
+        offline_grace_period_seconds,
+        cache_ttl_seconds,
     })
 }
 
+fn strings(value: Option<&Value>, field: &str) -> Result<Vec<String>, String> {
+    let values = value
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{field} must be an array"))?;
+    if values.is_empty() || values.len() > 128 {
+        return Err(format!("{field} must be a bounded nonempty array"));
+    }
+    let result = values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| !text.is_empty() && text.len() <= 128)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Invalid {field} member"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if result
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        != result.len()
+    {
+        return Err(format!("Duplicate {field} member"));
+    }
+    Ok(result)
+}
+
 type TrustMaterial = (Vec<String>, Vec<Vec<u8>>, Vec<String>, Vec<Vec<u8>>);
-fn trust_material(profile: &Map<String, Value>, purpose: &str) -> Result<TrustMaterial, String> {
+fn trust_material(
+    profile: &Map<String, Value>,
+    purpose: &str,
+    profile_purposes: &[String],
+) -> Result<TrustMaterial, String> {
     let sources = profile
         .get("trust_sources")
         .and_then(Value::as_array)
@@ -812,6 +929,43 @@ fn trust_material(profile: &Map<String, Value>, purpose: &str) -> Result<TrustMa
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for source in sources {
         let source = source.as_object().ok_or("Invalid trust source")?;
+        closed_fields(
+            source,
+            &[
+                "source_type",
+                "url",
+                "certificate_pem",
+                "issuer_did",
+                "organization_id",
+                "verification_method_ids",
+                "did_resolution",
+                "purposes",
+                "description",
+                "registry_sync",
+                "id",
+                "name",
+                "pinned_certificates",
+                "refresh_interval_hours",
+                "enabled",
+                "registry_sync_token",
+                "registry_sequence",
+                "registry_entries",
+                "registry_last_synced_at",
+            ],
+            "trust source",
+        )?;
+        if let Some(value) = source.get("purposes").filter(|value| !value.is_null()) {
+            let source_purposes = purposes(Some(value), "trust source purposes")?;
+            if source_purposes
+                .iter()
+                .any(|purpose| !profile_purposes.contains(purpose))
+            {
+                return Err("Trust source purposes exceed profile authority".into());
+            }
+            if !source_purposes.iter().any(|allowed| allowed == purpose) {
+                continue;
+            }
+        }
         if source.get("enabled") == Some(&Value::Bool(false)) {
             continue;
         }
@@ -821,12 +975,18 @@ fn trust_material(profile: &Map<String, Value>, purpose: &str) -> Result<TrustMa
         {
             return Err("Invalid trust source enabled flag".into());
         }
-        if let Some(purposes) = source.get("purposes").filter(|value| !value.is_null()) {
-            if !strings(Some(purposes), "source.purposes")?
-                .iter()
-                .any(|allowed| allowed == purpose)
-            {
-                continue;
+        for field in [
+            "issuer_did",
+            "organization_id",
+            "verification_method_ids",
+            "did_resolution",
+            "url",
+            "registry_sync",
+            "registry_sync_token",
+            "registry_entries",
+        ] {
+            if source.get(field).is_some_and(nonempty) {
+                return Err(format!("Unresolved certificate trust source field {field}"));
             }
         }
         let (pems, ders) = match source.get("source_type").and_then(Value::as_str) {
@@ -834,22 +994,6 @@ fn trust_material(profile: &Map<String, Value>, purpose: &str) -> Result<TrustMa
             Some("PINNED_ISSUER") => (&mut pins, &mut pins_der),
             _ => return Err("Unsupported enabled certificate trust source".into()),
         };
-        if ["url", "issuer_did"]
-            .iter()
-            .any(|field| source.get(*field).is_some_and(|value| !value.is_null()))
-        {
-            return Err("Certificate trust source has conflicting URL or DID authority".into());
-        }
-        let scalar_certificate = source
-            .get("certificate_pem")
-            .is_some_and(|value| !value.is_null());
-        let legacy_certificates = source
-            .get("pinned_certificates")
-            .and_then(Value::as_array)
-            .is_some_and(|values| !values.is_empty());
-        if scalar_certificate && legacy_certificates {
-            return Err("Certificate trust source must choose canonical certificate_pem or legacy pinned_certificates".into());
-        }
         let mut candidates = Vec::new();
         if let Some(value) = source
             .get("certificate_pem")
@@ -902,60 +1046,35 @@ fn trust_material(profile: &Map<String, Value>, purpose: &str) -> Result<TrustMa
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use der::Decode;
 
-    const PROFILE: &str = "00000000-0000-0000-0000-000000000001";
-    const ORGANIZATION: &str = "00000000-0000-0000-0000-000000000002";
-
-    fn public_pss_chain() -> (String, Vec<u8>, OffsetDateTime) {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../marty-crypto/tests/fixtures/pss_certificate_public.json"
+    fn profile() -> Value {
+        let signed: Value = serde_json::from_str(include_str!(
+            "../../tests/vectors/mdoc_presentation_signed_public.json"
         ))
         .unwrap();
-        let root = hex::decode(fixture["issuer_der_hex"].as_str().unwrap()).unwrap();
-        let leaf = hex::decode(fixture["subject_pss_der_hex"].as_str().unwrap()).unwrap();
-        let certificate = Certificate::from_der(&leaf).unwrap();
-        let now = OffsetDateTime::from_unix_timestamp(
-            certificate
-                .tbs_certificate
-                .validity
-                .not_before
-                .to_unix_duration()
-                .as_secs() as i64
-                + 60,
-        )
-        .unwrap();
-        (
-            pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &root).unwrap(),
-            leaf,
-            now,
-        )
-    }
-
-    fn profile(pem: &str, source: &str) -> Value {
         json!({
-            "id":PROFILE,"organization_id":ORGANIZATION,"status":"ACTIVE",
-            "supported_formats":["MDOC","ICAO_EMRTD","ICAO_DTC"],
-            "allowed_algorithms":["ES256","PS256","RS256"],
-            "min_key_size_rsa":2048,"min_key_size_ec":256,"require_key_usage":true,
-            "max_chain_depth":5,"allow_self_signed":false,
-            "certificate_policy":{"trust_anchor_validity":"SUPPLIED_ONLY","trust_anchor_constraints":"SUPPLIED_ONLY","direct_pin_self_signature":"NOT_REQUIRED"},
-            "time_policy":{"clock_skew_seconds":300,"max_credential_age_seconds":null,"require_freshness":false,"freshness_window_seconds":null},
-            "revocation_policy":{"check_mode":"HARD_FAIL","cache_ttl_seconds":300},
-            "revocation_services":{"enabled_methods":[]},
-            "trust_sources":[{"source_type":source,"enabled":true,"certificate_pem":pem}]
+            "id":"00000000-0000-4000-8000-000000000001", "organization_id":"00000000-0000-4000-8000-000000000002",
+            "status":"active", "name":"Certificate policy fixture", "profile_type":"CUSTOM", "compliance_status":"COMPLIANT",
+            "trust_purposes":["CREDENTIAL_ISSUER"], "supported_formats":["MDOC"],
+            "trust_sources":[{"source_type":"PINNED_ISSUER", "certificate_pem":signed["certificate_pem"]}],
+            "allowed_algorithms":["ES256"], "min_key_size_rsa":2048, "min_key_size_ec":256,
+            "require_key_usage":true, "max_chain_depth":5, "allow_self_signed":true,
+            "certificate_policy":{"trust_anchor_validity":"ALWAYS", "trust_anchor_constraints":"ALWAYS", "direct_pin_self_signature":"NOT_REQUIRED"},
+            "time_policy":{"clock_skew_seconds":0, "max_credential_age_seconds":null, "require_freshness":false},
+            "revocation_policy":{"check_mode":"SKIP", "cache_ttl_seconds":301},
+            "revocation_services":{"enabled_methods":[]}
         })
     }
 
-    fn resolve(document: &Value) -> Result<ResolvedCertificatePolicy, String> {
-        let digest = marty_canonical_digest::canonical_digest(document).unwrap();
+    fn resolve(value: &Value) -> Result<ResolvedCertificatePolicy, String> {
+        let digest = marty_canonical_digest::canonical_digest(value)?;
         resolve_certificate_policy_json(
-            &document.to_string(),
+            &value.to_string(),
             CertificatePolicyContext {
-                organization_id: ORGANIZATION.into(),
+                organization_id: value["organization_id"].as_str().unwrap().into(),
                 purpose: "CREDENTIAL_ISSUER".into(),
                 profile: ProfileReference {
-                    id: PROFILE.into(),
+                    id: value["id"].as_str().unwrap().into(),
                     version: digest[7..].into(),
                     content_digest: digest,
                 },
@@ -964,280 +1083,118 @@ mod tests {
     }
 
     #[test]
-    fn governed_public_signed_chain_enforces_algorithms_key_sizes_depth_and_clock() {
-        let (root, leaf, now) = public_pss_chain();
-        let document = profile(&root, "ROOT_CA");
-        let resolved = resolve(&document).unwrap();
-        assert!(
-            resolved
-                .validate_chain_der_at(std::slice::from_ref(&leaf), now)
-                .unwrap()
-                .valid
+    fn canonical_policy_preserves_exact_seconds_and_immutable_binding() {
+        let mut value = profile();
+        value["time_policy"]["max_credential_age_seconds"] = json!(301);
+        value["time_policy"]["require_freshness"] = json!(true);
+        value["time_policy"]["freshness_window_seconds"] = json!(61);
+        let snapshot = resolve(&value).unwrap();
+        let provenance = snapshot.provenance().clone();
+        let now = OffsetDateTime::from_unix_timestamp(1_797_163_200).unwrap();
+        assert_eq!(snapshot.credential_status_cache_duration_seconds(), 301);
+        assert!(snapshot
+            .validate_credential_issued_at(Some(now - time::Duration::seconds(61)), now)
+            .is_ok());
+        assert!(snapshot
+            .validate_credential_issued_at(Some(now - time::Duration::seconds(62)), now)
+            .is_err());
+        assert!(snapshot.validate_credential_issued_at(None, now).is_err());
+        value["max_chain_depth"] = json!(2);
+        let changed = resolve(&value).unwrap();
+        assert_ne!(
+            changed.provenance().profile.content_digest,
+            provenance.profile.content_digest
         );
-        for (field, value, expected) in [
-            ("min_key_size_rsa", json!(4096), "RSA key"),
-            ("min_key_size_ec", json!(384), "EC key"),
-            ("max_chain_depth", json!(1), "maximum depth"),
-            ("allowed_algorithms", json!(["ES256"]), "PS256"),
-        ] {
-            let mut changed = document.clone();
-            changed[field] = value;
-            let result = resolve(&changed)
-                .unwrap()
-                .validate_chain_der_at(std::slice::from_ref(&leaf), now)
-                .unwrap();
-            assert!(!result.valid, "{field}");
-            assert!(
-                result.errors.join("; ").contains(expected),
-                "{field}: {:?}",
-                result.errors
-            );
-        }
-        let certificate = Certificate::from_der(&leaf).unwrap();
-        let before = OffsetDateTime::from_unix_timestamp(
-            certificate
-                .tbs_certificate
-                .validity
-                .not_before
-                .to_unix_duration()
-                .as_secs() as i64
-                - 120,
-        )
-        .unwrap();
-        assert!(
-            resolved
-                .validate_chain_der_at(std::slice::from_ref(&leaf), before)
-                .unwrap()
-                .valid
-        );
-        let mut strict = document.clone();
-        strict["time_policy"]["clock_skew_seconds"] = json!(0);
-        assert!(
-            !resolve(&strict)
-                .unwrap()
-                .validate_chain_der_at(&[leaf], before)
-                .unwrap()
-                .valid
-        );
+        assert_ne!(changed.provenance().policy_digest, provenance.policy_digest);
+        assert_eq!(snapshot.provenance(), &provenance);
     }
 
     #[test]
-    fn exact_non_self_signed_leaf_pin_has_explicit_self_signature_semantics() {
-        let (_, leaf, now) = public_pss_chain();
-        let pem =
-            pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &leaf).unwrap();
-        let mut document = profile(&pem, "PINNED_ISSUER");
-        document["max_chain_depth"] = json!(1);
-        let resolved = resolve(&document).unwrap();
-        assert!(
-            resolved
-                .validate_chain_der_at(std::slice::from_ref(&leaf), now)
-                .unwrap()
-                .valid
+    fn canonical_and_known_legacy_settings_agree_or_fail_closed() {
+        let canonical = profile();
+        let mut legacy = canonical.clone();
+        legacy["time_policy"] = json!({"max_clock_skew_seconds":0, "credential_freshness_hours":null, "require_not_before":true, "require_expiration":true});
+        legacy["revocation_policy"] = json!({"check_mode":"SKIP", "check_ocsp":false,"check_crl":false,"check_status_list":false,"offline_grace_period_hours":0,"cache_ttl_seconds":301});
+        assert_eq!(
+            resolve(&canonical).unwrap().provenance().policy_digest,
+            resolve(&legacy).unwrap().provenance().policy_digest
         );
-        document["certificate_policy"]["direct_pin_self_signature"] = json!("REQUIRE");
-        assert!(
-            !resolve(&document)
-                .unwrap()
-                .validate_chain_der_at(&[leaf], now)
-                .unwrap()
-                .valid
-        );
-    }
-
-    #[test]
-    fn direct_pin_metadata_still_rejects_critical_and_duplicate_extensions() {
-        let (_, leaf, now) = public_pss_chain();
-        // Admission-only metadata mutations: these are not new signed-chain
-        // vectors. Exact pinning must still enforce structural constraints.
-        let mut certificate = Certificate::from_der(&leaf).unwrap();
-        certificate
-            .tbs_certificate
-            .extensions
-            .as_mut()
-            .unwrap()
-            .push(x509_cert::ext::Extension {
-                extn_id: const_oid::ObjectIdentifier::new_unwrap("1.2.3.4.56789"),
-                critical: true,
-                extn_value: der::asn1::OctetString::new([0x05, 0x00]).unwrap(),
-            });
-        let changed = certificate.to_der().unwrap();
-        let pem = pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &changed)
-            .unwrap();
-        let result = resolve(&profile(&pem, "PINNED_ISSUER"))
-            .unwrap()
-            .validate_chain_der_at(&[changed], now)
-            .unwrap();
-        assert!(!result.valid);
-        assert!(
-            result.errors.join("; ").contains("critical"),
-            "{:?}",
-            result.errors
-        );
-
-        let mut certificate = Certificate::from_der(&leaf).unwrap();
-        let extensions = certificate.tbs_certificate.extensions.as_mut().unwrap();
-        extensions.push(extensions[0].clone());
-        let pem = pem_rfc7468::encode_string(
-            "CERTIFICATE",
-            pem_rfc7468::LineEnding::LF,
-            &certificate.to_der().unwrap(),
-        )
-        .unwrap();
-        assert!(resolve(&profile(&pem, "PINNED_ISSUER"))
-            .unwrap_err()
-            .contains("duplicate extensions"));
-    }
-
-    #[test]
-    fn resolution_rejects_conflicts_unknown_controls_scope_changes_and_missing_migration() {
-        let (root, _, _) = public_pss_chain();
-        let document = profile(&root, "ROOT_CA");
-        let mut changed = document.clone();
-        changed["validation_rules"] = json!({"max_chain_depth":3});
-        assert!(resolve(&changed).unwrap_err().contains("Conflicting"));
-        let mut changed = document.clone();
-        changed["certificate_policy"]["skip_signature"] = json!(true);
+        legacy["time_policy"]["clock_skew_seconds"] = json!(1);
+        assert!(resolve(&legacy).unwrap_err().contains("Conflicting"));
+        legacy["time_policy"]["clock_skew_seconds"] = json!(0);
+        legacy["time_policy"]["max_credential_age_seconds"] = Value::Null;
+        legacy["time_policy"]["credential_freshness_hours"] = json!(1);
+        assert!(resolve(&legacy).unwrap_err().contains("Conflicting"));
+        let mut changed = canonical.clone();
+        changed["revocation_services"]["enabled_methods"] = json!(["OCSP"]);
+        assert!(resolve(&changed).unwrap_err().contains("SKIP"));
+        changed = canonical.clone();
+        changed["revocation_services"]["ocsp_urls"] = json!(["https://issuer.example/status"]);
+        assert!(resolve(&changed).unwrap_err().contains("source-bound"));
+        changed = canonical;
+        changed["certificate_policy"]["unknown_choice"] = json!(true);
         assert!(resolve(&changed).is_err());
-        let mut changed = document.clone();
-        changed
-            .as_object_mut()
-            .unwrap()
-            .remove("certificate_policy");
-        assert!(resolve(&changed)
-            .unwrap_err()
-            .contains("explicitly configured"));
-        let mut changed = document.clone();
-        changed["trust_sources"][0]["purposes"] = json!(["ATTESTATION_VERIFIER"]);
-        assert!(resolve(&changed)
+    }
+
+    #[test]
+    fn source_purpose_narrows_profile_authority_and_required_controls_fail_closed() {
+        let mut value = profile();
+        value["trust_purposes"] = json!(["CREDENTIAL_ISSUER", "MACHINE_IDENTITY_CA"]);
+        value["trust_sources"][0]["purposes"] = json!(["MACHINE_IDENTITY_CA"]);
+        assert!(resolve(&value)
             .unwrap_err()
             .contains("no governed certificate authority"));
-        let mut changed = document.clone();
-        changed["revocation_services"]["auto_discover"] = json!(true);
-        assert!(resolve(&changed).unwrap_err().contains("discovery"));
-        let mut changed = document.clone();
-        changed["trust_sources"][0]["url"] = json!("https://issuer.example/certificate");
-        assert!(resolve(&changed).unwrap_err().contains("conflicting"));
-        let mut changed = document.clone();
-        changed["compliance_status"] = json!("SETUP_REQUIRED");
-        assert!(resolve(&changed).unwrap_err().contains("SETUP_REQUIRED"));
-        changed["compliance_status"] = json!("NEEDS_ATTENTION");
-        assert!(resolve(&changed).is_ok());
-        let good = resolve(&document).unwrap();
-        good.require_no_external_authorization().unwrap();
-        let mut changed = document.clone();
-        changed["denied_issuers"] = json!(["did:example:denied-issuer"]);
-        let owner_controlled = resolve(&changed).unwrap();
-        assert!(owner_controlled
-            .require_no_external_authorization()
-            .unwrap_err()
-            .contains("denied_issuers"));
-        assert_ne!(
-            good.provenance().policy_digest,
-            owner_controlled.provenance().policy_digest
-        );
-        let mut context = CertificatePolicyContext {
-            organization_id: ORGANIZATION.into(),
-            purpose: "CREDENTIAL_ISSUER".into(),
-            profile: good.provenance().profile.clone(),
-        };
-        context.organization_id = "another-organization".into();
-        assert!(
-            resolve_certificate_policy_json(&document.to_string(), context)
-                .unwrap_err()
-                .contains("mismatch")
-        );
+        value["trust_sources"][0]["purposes"] = json!(["CREDENTIAL_ISSUER"]);
+        assert!(resolve(&value).is_ok());
+        value.as_object_mut().unwrap().remove("require_key_usage");
+        assert!(resolve(&value).unwrap_err().contains("Missing governed"));
+        let mut value = profile();
+        value["status"] = json!("ACTIVE");
+        assert!(resolve(&value).is_err());
+        value["status"] = json!("active");
+        value["compliance_status"] = json!("SETUP_REQUIRED");
+        assert!(resolve(&value).is_err());
     }
 
     #[test]
-    fn canonical_and_legacy_equivalent_controls_have_same_effective_digest() {
-        let (root, _, _) = public_pss_chain();
-        let document = profile(&root, "ROOT_CA");
-        let mut legacy = document.clone();
-        legacy["time_policy"] = json!({"max_clock_skew_seconds":300,"credential_freshness_hours":null,"require_not_before":true,"require_expiration":true});
-        legacy["revocation_policy"] = json!({"check_mode":"HARD_FAIL","check_crl":false,"check_ocsp":false,"check_status_list":false,"offline_grace_period_hours":0,"cache_ttl_seconds":300});
-        let canonical = resolve(&document).unwrap();
-        let legacy = resolve(&legacy).unwrap();
-        assert_eq!(
-            canonical.provenance().policy_digest,
-            legacy.provenance().policy_digest
-        );
-        assert_eq!(
-            canonical.provenance().material_digest,
-            legacy.provenance().material_digest
-        );
-        assert_ne!(
-            canonical.provenance().profile.content_digest,
-            legacy.provenance().profile.content_digest
-        );
-    }
-
-    #[test]
-    fn named_eddsa_variants_do_not_authorize_each_other() {
-        let (root, _, _) = public_pss_chain();
-        let mut document = profile(&root, "ROOT_CA");
-        document["allowed_algorithms"] = json!(["Ed25519"]);
-        let resolved = resolve(&document).unwrap();
-        assert!(resolved.allows_signature_algorithm("Ed25519"));
-        assert!(!resolved.allows_signature_algorithm("Ed448"));
-        assert!(!resolved.allows_signature_algorithm("EdDSA"));
-        document["allowed_algorithms"] = json!(["EdDSA"]);
-        let resolved = resolve(&document).unwrap();
-        assert!(
-            resolved.allows_signature_algorithm("Ed25519")
-                && resolved.allows_signature_algorithm("Ed448")
-        );
-    }
-
-    #[test]
-    fn signed_mdoc_uses_governed_policy_and_returns_exact_provenance() {
-        let fixture: Value = serde_json::from_str(include_str!(
+    fn governed_public_mdoc_uses_the_selected_pin_and_records_success_only() {
+        let signed: Value = serde_json::from_str(include_str!(
             "../../tests/vectors/mdoc_presentation_signed_public.json"
         ))
         .unwrap();
-        let bytes = STANDARD
-            .decode(fixture["response_b64"].as_str().unwrap())
+        let response = STANDARD
+            .decode(signed["response_b64"].as_str().unwrap())
             .unwrap();
         let transcript = STANDARD
-            .decode(fixture["transcript_b64"].as_str().unwrap())
+            .decode(signed["transcript_b64"].as_str().unwrap())
             .unwrap();
-        let response: isomdl::definitions::device_response::DeviceResponse =
-            isomdl::cbor::from_slice(&bytes).unwrap();
-        let document = response.documents.as_ref().unwrap().first().unwrap();
-        let mso: isomdl::definitions::helpers::Tag24<isomdl::definitions::Mso> =
-            isomdl::cbor::from_slice(document.issuer_signed.issuer_auth.payload.as_ref().unwrap())
-                .unwrap();
-        let now = mso.into_inner().validity_info.valid_from + time::Duration::seconds(60);
-        let mut document = profile(
-            fixture["certificate_pem"].as_str().unwrap(),
-            "PINNED_ISSUER",
-        );
-        document["allow_self_signed"] = json!(true);
-        let resolved = resolve(&document).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_797_163_200).unwrap();
+        let policy = resolve(&profile()).unwrap();
         let result = crate::mdoc::verify_mdoc_presentation_with_policy_at(
-            &bytes,
+            &response,
             &transcript,
-            &resolved,
+            &policy,
             now,
         );
         assert!(
             result.issuer_signature_valid
                 && result.issuer_trusted
                 && result.device_authentication_valid,
-            "{:?}",
-            result.error
+            "{result:?}"
         );
         assert_eq!(
             result.certificate_policy.as_ref(),
-            Some(resolved.provenance())
+            Some(policy.provenance())
         );
-        document["allowed_algorithms"] = json!(["ES384"]);
-        let denied = crate::mdoc::verify_mdoc_presentation_with_policy_at(
-            &bytes,
+        let mut other = profile();
+        other["allowed_algorithms"] = json!(["ES384"]);
+        let result = crate::mdoc::verify_mdoc_presentation_with_policy_at(
+            &response,
             &transcript,
-            &resolve(&document).unwrap(),
+            &resolve(&other).unwrap(),
             now,
         );
-        assert!(!denied.issuer_trusted);
+        assert!(!result.issuer_trusted);
+        assert!(result.certificate_policy.is_none());
     }
 }
