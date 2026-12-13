@@ -291,26 +291,9 @@ fn verify_sod_signature_policy(
         .ok_or_else(|| VerificationError::der_error("SOD has no certificates".to_string()))?;
     let signer_info = exactly_one_signer(&signed_data, DocumentKind::Sod)?;
     if let Some(policy) = policy {
-        // CMS may encode PKCS#1 v1.5 as rsaEncryption plus a separate digest
-        // identifier. Its combined policy name must include that digest.
-        let allowed = if signer_info.signature_algorithm.oid.to_string() == "1.2.840.113549.1.1.1" {
-            let algorithm = match signer_info.digest_alg.oid.to_string().as_str() {
-                "2.16.840.1.101.3.4.2.1" => "RS256",
-                "2.16.840.1.101.3.4.2.2" => "RS384",
-                "2.16.840.1.101.3.4.2.3" => "RS512",
-                _ => {
-                    return Err(VerificationError::invalid_signature(
-                        "SOD",
-                        "Unsupported governed CMS digest algorithm",
-                    ))
-                }
-            };
-            policy.allows_signature_algorithm(algorithm)
-        } else {
-            policy
-                .allows_asn1_signature_algorithm(&signer_info.signature_algorithm)
-                .map_err(VerificationError::internal)?
-        };
+        let allowed = policy
+            .allows_asn1_signature_algorithm(&signer_info.signature_algorithm)
+            .map_err(VerificationError::internal)?;
         if !allowed {
             return Err(VerificationError::invalid_signature(
                 "SOD",
