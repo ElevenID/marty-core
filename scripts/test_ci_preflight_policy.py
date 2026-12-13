@@ -97,8 +97,8 @@ class PreflightPolicyTests(unittest.TestCase):
             r'^run_check_in_ci \\\s*\n    "[^"]+" \\\s*\n    (cargo .+)$',
             script, re.MULTILINE,
         )
-        self.assertEqual(len(set(skipped)), 7)
-        self.assertEqual(len(skipped), 7)
+        self.assertEqual(len(set(skipped)), 9)
+        self.assertEqual(len(skipped), 9)
         matrix_commands = set(line.strip() for line in matrix.splitlines())
         self.assertIn('cargo test --locked -p "$crate"', matrix_commands)
         self.assertIn("for crate in marty-crypto ", matrix)
@@ -119,6 +119,22 @@ class PreflightPolicyTests(unittest.TestCase):
         for command in (command for command in skipped if command != biometric):
             with self.subTest(command=command):
                 self.assertIn(re.sub(r"^(cargo \w+)", r"\1 --locked", command), matrix_commands)
+        for name, shard, command in (
+            ("Build the full Verification client stack", "verification",
+             "cargo build --locked -p marty-verification --no-default-features --features full"),
+            ("Check the secure-storage SQLCipher backend", "crates",
+             "cargo check --locked -p marty-secure-storage --features sqlcipher"),
+        ):
+            with self.subTest(step=name):
+                self.assertIn(
+                    f"      - name: {name}\n"
+                    f"        if: matrix.shard == '{shard}'\n"
+                    '        env:\n          USE_ZK_MOCK: "1"\n'
+                    f"        run: |\n          {command}\n",
+                    matrix,
+                )
+        self.assertIn("      - feature-matrix\n", self.gate)
+        self.assertIn("FEATURE_MATRIX: ${{ needs.feature-matrix.result }}", self.gate)
 
     def test_featureless_crates_run_once_in_required_protected_jobs(self) -> None:
         root = WORKFLOW.parents[2]
