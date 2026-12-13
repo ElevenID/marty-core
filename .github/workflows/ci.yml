@@ -99,6 +99,8 @@ jobs:
     name: KMS Role and Public-Key Graphs
     runs-on: ubuntu-26.04
     env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       USE_ZK_MOCK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -176,7 +178,7 @@ jobs:
           kms_public_tree="$(cargo tree --locked -p marty-crypto --no-default-features --features kms-only,jwk -e features,no-dev)"
           kms_didcomm_public_tree="$(cargo tree --locked -p marty-didcomm --no-default-features --features kms-only,did_jwk -e features,no-dev)"
           kms_emrtd_tree="$(cargo tree --locked -p marty-emrtd-issuance -e features,no-dev)"
-          if grep -Eq 'ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"|marty-crypto feature "ecdsa-local-signing"' <<<$kms_ecdsa_verification_tree || grep -Eq 'ecdsa feature "signing"|(p256|p384|p521|k256) feature "ecdsa"|ed448-goldilocks-plus|marty-crypto feature "(ecdsa|eddsa)-local-signing"|ssi-(crypto|jwk) feature "(ed25519|secp256r1|secp256k1|secp384r1)"|jsonwebtoken feature "(rust_crypto|aws_lc_rs)"|sd-jwt-rs feature "verifier"' <<<$kms_issuer_tree; then
+          if grep -Eq 'ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"|marty-crypto feature "ecdsa-local-signing"' <<<"$kms_ecdsa_verification_tree" || grep -Eq 'ecdsa feature "signing"|(p256|p384|p521|k256) feature "ecdsa"|ed448-goldilocks-plus|marty-crypto feature "(ecdsa|eddsa)-local-signing"|ssi-(crypto|jwk) feature "(ed25519|secp256r1|secp256k1|secp384r1)"|jsonwebtoken feature "(rust_crypto|aws_lc_rs)"|sd-jwt-rs feature "verifier"' <<<"$kms_issuer_tree"; then
             printf '%s\n%s\n' "$kms_ecdsa_verification_tree" "$kms_issuer_tree"
             exit 1
           fi
@@ -184,11 +186,11 @@ jobs:
             printf '%s\n%s\n%s\n' "$kms_public_tree" "$kms_didcomm_public_tree" "$kms_issuer_tree"
             exit 1
           fi
-          if grep -Eq 'ed448-goldilocks-plus feature "(default|pkcs8|serde|signing|std)"' <<<$kms_csca_tree; then
+          if grep -Eq 'ed448-goldilocks-plus feature "(default|pkcs8|serde|signing|std)"' <<<"$kms_csca_tree"; then
             printf '%s\n' "$kms_csca_tree"
             exit 1
           fi
-          if grep -Eq 'marty-crypto feature "(default|keygen|ecdsa-local-signing|rsa-local-signing|private-key-codec|sod-builder)"|cms feature "builder"|x509-cert feature "builder"|p256 feature "(default|ecdsa|ecdh|pem|pkcs8)"' <<<$kms_emrtd_tree; then
+          if grep -Eq 'marty-crypto feature "(default|keygen|ecdsa-local-signing|rsa-local-signing|private-key-codec|sod-builder)"|cms feature "builder"|x509-cert feature "builder"|p256 feature "(default|ecdsa|ecdh|pem|pkcs8)"' <<<"$kms_emrtd_tree"; then
             printf '%s\n' "$kms_emrtd_tree"
             exit 1
           fi
@@ -618,6 +620,9 @@ jobs:
     name: Feature Matrix (${{ matrix.shard }})
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
     strategy:
       fail-fast: false
       matrix:
@@ -674,14 +679,12 @@ jobs:
           cargo build --locked -p marty-verification --no-default-features
           cargo build --locked -p marty-verification
           cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib
-          cargo clippy --locked -p marty-oid4vci --no-default-features --lib -- -D warnings
+          # The required KMS Role and Public-Key Graphs job owns the repeated issuer,
+          # verifier and DIDComm checks, and OID4VCI lint without default features.
           cargo check --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi
-          cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc
-          cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,verifier,jwt_vc_json,sd_jwt
           USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,mso_mdoc,zk_mdoc --lib formats::zk_mdoc::tests::test_sign_zk_mdoc_with_signer_produces_zk_mdoc -- --exact
           USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features --features verifier,zk_mdoc --lib
           USE_ZK_MOCK=1 cargo clippy --locked -p marty-oid4vci --no-default-features --features verifier,zk_mdoc --lib -- -D warnings
-          cargo check --locked -p marty-didcomm --no-default-features --features kms-only,did_key,did_web,did_peer,did_jwk
           cargo test --locked -p marty-didcomm --no-default-features --features did_key,did_web,did_peer,did_jwk,encrypted-envelope
           cargo check --locked -p marty-bindings --no-default-features --features kms-only,extension-module
           if cargo check --locked -p marty-crypto --no-default-features --features kms-only,keygen; then exit 1; fi
