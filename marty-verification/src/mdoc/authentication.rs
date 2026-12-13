@@ -174,7 +174,9 @@ fn verify_mdoc_issuer_inner(
         policy,
     );
     MdocIssuerVerificationResult {
-        certificate_policy: policy.map(|policy| policy.provenance().clone()),
+        certificate_policy: policy
+            .filter(|_| issuer.signature_valid && issuer.issuer_trusted)
+            .map(|policy| policy.provenance().clone()),
         signature_valid: issuer.signature_valid,
         issuer_trusted: issuer.issuer_trusted,
         certificate_trust_failures: issuer.certificate_trust_failures,
@@ -273,7 +275,11 @@ fn verify_mdoc_presentation_inner(
     }
 
     MdocPresentationVerificationResult {
-        certificate_policy: policy.map(|policy| policy.provenance().clone()),
+        certificate_policy: policy
+            .filter(|_| {
+                issuer.signature_valid && issuer.issuer_trusted && device_authentication_valid
+            })
+            .map(|policy| policy.provenance().clone()),
         issuer_signature_valid: issuer.signature_valid,
         issuer_trusted: issuer.issuer_trusted,
         certificate_trust_failures: issuer.certificate_trust_failures,
@@ -638,25 +644,29 @@ fn select_mdoc_iaca_with_policy(
         if !ca.ca || !usage.0.contains(KeyUsages::KeyCertSign) {
             continue;
         }
-        let valid = if let Some(policy) = policy {
-            policy
-                .validate_chain_against_root_der_at(chain, &der, now)
-                .is_ok_and(|result| result.valid)
+        let mut validator = if let Some(policy) = policy {
+            ChainValidator::with_policy(
+                certificate_validation_config(now)?,
+                policy.validation_policy().clone(),
+            )
+            .map_err(|error| error.to_string())?
         } else {
-            let mut validator = ChainValidator::with_config(certificate_validation_config(now)?);
-            validator
-                .add_trust_anchor_der(&der)
-                .map_err(|_| "Invalid governed mdoc IACA".to_owned())?;
-            // Preserve the legacy IACA profile's explicit-anchor treatment.
-            let mut completed_chain = chain.to_vec();
-            if completed_chain.last() != Some(&der) {
-                completed_chain.push(der.clone());
-            }
-            validator
-                .validate_chain_der(&completed_chain)
-                .is_ok_and(|result| result.valid)
+            ChainValidator::with_config(certificate_validation_config(now)?)
         };
-        if valid {
+        validator
+            .add_trust_anchor_der(&der)
+            .map_err(|_| "Invalid governed mdoc IACA".to_owned())?;
+        // Include this exact configured candidate in constraint validation;
+        // the generic validator's omitted-anchor fast path otherwise checks
+        // only its subject/signature. Preserve every original chain byte.
+        let mut completed_chain = chain.to_vec();
+        if completed_chain.last() != Some(&der) {
+            completed_chain.push(der.clone());
+        }
+        if validator
+            .validate_chain_der(&completed_chain)
+            .is_ok_and(|result| result.valid)
+        {
             matched.push(der);
         }
     }
@@ -1020,15 +1030,18 @@ fn validated_mso_evidence_with_policy(
         return Err("MSO validity window is contradictory".to_string());
     }
     if let Some(policy) = policy {
-        policy.validate_credential_validity_at(
+        policy.validate_credential_window(
             Some(mso.validity_info.valid_from),
             Some(mso.validity_info.valid_until),
             verification_time,
         )?;
-    } else if verification_time < mso.validity_info.valid_from {
-        return Err("MSO is not yet valid".to_string());
-    } else if verification_time > mso.validity_info.valid_until {
-        return Err("MSO is expired".to_string());
+    } else {
+        if verification_time < mso.validity_info.valid_from {
+            return Err("MSO is not yet valid".to_string());
+        }
+        if verification_time > mso.validity_info.valid_until {
+            return Err("MSO is expired".to_string());
+        }
     }
 
     let digest_algorithm = match mso.digest_algorithm {

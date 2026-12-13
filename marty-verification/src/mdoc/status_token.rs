@@ -346,6 +346,56 @@ async fn authenticate_with_policy<R: RevocationFetcher>(
             &authority.to_der().map_err(|error| error.to_string())?,
             now,
         )?;
+        let profile_errors =
+            StatusListSignerProfile.validate_end_entity(parsed.chain.end_entity_certificate());
+        if !profile_errors.is_empty() {
+            return Err(profile_errors.join("; "));
+        }
+        // The status profile requires CRLs for authenticated links. Keep that
+        // format rule while using the selected clock, skew, and authority;
+        // do not run a second validator with independent anchor defaults.
+        let mut certificates = parsed
+            .chain
+            .iter()
+            .map(|certificate| &certificate.inner)
+            .collect::<Vec<_>>();
+        if certificates.last().copied() != Some(authority) {
+            certificates.push(authority);
+        }
+        let now = u64::try_from(now.unix_timestamp())
+            .map_err(|_| "Status observation precedes Unix epoch")?;
+        for pair in certificates.windows(2) {
+            if pair[0] == authority {
+                break;
+            }
+            let urls = isomdl::definitions::x509::revocation::extract_crl_urls(pair[0])
+                .map_err(|error| error.to_string())?;
+            let subject = pair[0].to_der().map_err(|error| error.to_string())?;
+            let issuer = pair[1].to_der().map_err(|error| error.to_string())?;
+            let mut authenticated = false;
+            for url in urls {
+                let Ok(crl) = fetcher.fetch_crl(&url).await else {
+                    continue;
+                };
+                let encoded = crl.to_der().map_err(|error| error.to_string())?;
+                if let Ok(status) = marty_crypto::crl::validate_crl_for_certificate_at_with_skew(
+                    &encoded,
+                    &subject,
+                    &issuer,
+                    now,
+                    u64::from(policy.validation_policy().max_clock_skew_seconds),
+                ) {
+                    if status.revoked {
+                        return Err("Status signer certificate is revoked".into());
+                    }
+                    authenticated = true;
+                }
+            }
+            if !authenticated {
+                return Err("Status signer has no authenticated current CRL evidence".into());
+            }
+        }
+        return Ok(());
     }
     let registry = TrustAnchorRegistry {
         anchors: vec![TrustAnchor {
