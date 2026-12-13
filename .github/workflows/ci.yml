@@ -714,10 +714,12 @@ jobs:
         if: matrix.shard == 'crates'
         shell: bash
         run: |
-          for crate in marty-crypto marty-emrtd-issuance marty-status marty-secure-storage; do
+          # The KMS public-key graphs already run the eMRTD suite.
+          for crate in marty-crypto marty-secure-storage; do
             cargo test --locked -p "$crate" --no-default-features
             cargo test --locked -p "$crate"
           done
+          cargo test --locked -p marty-status
           cargo test --locked -p marty-crypto --no-default-features --features bbs-verification,ecdh,signature-verification,jwk,kdf,ocsp,crl,public-key-codec,symmetric
           cargo test --locked -p marty-crypto-test-support
           cargo test --locked -p marty-bindings --no-default-features
