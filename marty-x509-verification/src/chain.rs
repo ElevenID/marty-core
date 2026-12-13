@@ -518,36 +518,11 @@ impl ChainValidator {
         };
         use x509_cert::ext::pkix::BasicConstraints;
 
-        // Retain the caller-facing profile allowlist, even for a supplied trust
-        // anchor. certval's anchor processing tolerates additional extensions
-        // for consumers that enforce their semantics outside path validation.
-        const UNDERSTOOD_CRITICAL_EXTENSIONS: &[&str] = &[
-            "2.5.29.9",           // subjectDirectoryAttributes
-            "2.5.29.14",          // subjectKeyIdentifier
-            "2.5.29.15",          // keyUsage
-            "2.5.29.16",          // privateKeyUsagePeriod
-            "2.5.29.17",          // subjectAltName
-            "2.5.29.18",          // issuerAltName
-            "2.5.29.19",          // basicConstraints
-            "2.5.29.30",          // nameConstraints (profile restriction below)
-            "2.5.29.31",          // cRLDistributionPoints
-            "2.5.29.32",          // certificatePolicies
-            "2.5.29.33",          // policyMappings (profile restriction below)
-            "2.5.29.35",          // authorityKeyIdentifier
-            "2.5.29.36",          // policyConstraints (profile restriction below)
-            "2.5.29.37",          // extendedKeyUsage
-            "2.5.29.46",          // freshestCRL
-            "2.5.29.54",          // inhibitAnyPolicy (profile restriction below)
-            "1.3.6.1.5.5.7.1.1",  // authorityInfoAccess
-            "1.3.6.1.5.5.7.1.11", // subjectInfoAccess
-        ];
-
         let target = chain.first().ok_or("Empty certificate chain")?;
         let anchor = chain.last().ok_or("No trust anchor configured")?;
 
-        // These are the existing 11ID admission rules, outside generic RFC 5280:
-        // reject duplicate extensions, and reserve the supplied leaf position
-        // for an end-entity when the caller supplied a multi-certificate chain.
+        // Keep 11ID's supplied-chain and document-profile admission rules.
+        // certval's immutable input constructors reject duplicate extensions.
         for (index, certificate) in chain.iter().take(supplied_len).enumerate() {
             // Preserve exact supplied-name linkage; certval also supports
             // normalized DN comparison, which has not been qualified here.
@@ -589,24 +564,20 @@ impl ChainValidator {
                     "Certificate {index} inner and outer signature algorithms differ"
                 ));
             }
-            let mut seen = std::collections::HashSet::new();
             for extension in certificate
                 .tbs_certificate
                 .extensions
                 .as_deref()
                 .unwrap_or_default()
             {
-                if !seen.insert(extension.extn_id) {
-                    return Err(format!(
-                        "Certificate {index} has duplicate extension {}",
-                        extension.extn_id
-                    ));
-                }
                 // certval can process these constraints, but keep the previous
                 // admission restriction until those document profiles are
                 // qualified separately from this backend migration.
                 let oid = extension.extn_id.to_string();
-                if extension.critical && !UNDERSTOOD_CRITICAL_EXTENSIONS.contains(&oid.as_str()) {
+                // certval rejects unprocessed critical extensions. Its anchor
+                // handling permits CMS content constraints for callers that
+                // enforce them separately; this verifier does not support them.
+                if extension.critical && oid == "1.3.6.1.5.5.7.1.18" {
                     return Err(format!(
                         "Certificate {index} has unsupported critical extension {oid}"
                     ));
@@ -682,6 +653,9 @@ impl ChainValidator {
         // adopting certval must not silently introduce its default RSA floor.
         settings.set_min_rsa_modulus_bits(0);
         settings.set_initial_path_length_constraint(u8::MAX);
+        // Preserve RFC 5280's optional CA KeyUsage behavior: if the extension
+        // is present, keyCertSign remains mandatory and malformed values fail.
+        settings.set_require_ca_key_usage(false);
         // CRL/OCSP policy remains in the authenticated Marty adapters below:
         // separate switches, freshness, all supplied evidence, and hard/soft fail.
         settings.set_check_revocation_status(false);
@@ -860,6 +834,9 @@ fn certval_error(error: certval::Error) -> String {
         Error::PathValidation(Status::InvalidPathLength) => {
             "Certificate pathLenConstraint was exceeded"
         }
+        Error::PathValidation(Status::UnprocessedCriticalExtension) => {
+            "Certificate has unsupported critical extension"
+        }
         _ => return format!("Certificate path validation failed: {error}"),
     };
     format!("{detail} ({error:?})")
@@ -955,20 +932,32 @@ mod tests {
     #[test]
     fn signed_public_ca_without_key_cert_sign_is_rejected() {
         let validator = pkits_validator(ChainValidatorConfig::default());
-        let result = validator.validate_chain_der(&[
-            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidkeyUsageCriticalkeyCertSignFalseTest1EE.crt").to_vec(),
-            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/keyUsageCriticalkeyCertSignFalseCACert.crt").to_vec(),
-            PKITS_ROOT.to_vec(),
-        ]).unwrap();
-        assert!(!result.valid);
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|error| error.contains("KeyUsage lacks keyCertSign")),
-            "{:?}",
-            result.errors
-        );
+        // The absence optout never overrides a present extension, regardless
+        // of whether that extension is marked critical.
+        let cases: [(&[u8], &[u8]); 2] = [
+            (
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidkeyUsageCriticalkeyCertSignFalseTest1EE.crt"),
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/keyUsageCriticalkeyCertSignFalseCACert.crt"),
+            ),
+            (
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidkeyUsageNotCriticalkeyCertSignFalseTest2EE.crt"),
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/keyUsageNotCriticalkeyCertSignFalseCACert.crt"),
+            ),
+        ];
+        for (leaf, ca) in cases {
+            let result = validator
+                .validate_chain_der(&[leaf.to_vec(), ca.to_vec(), PKITS_ROOT.to_vec()])
+                .unwrap();
+            assert!(!result.valid);
+            assert!(
+                result
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("KeyUsage lacks keyCertSign")),
+                "{:?}",
+                result.errors
+            );
+        }
     }
 
     #[test]
@@ -993,7 +982,6 @@ mod tests {
 
         let result = validator.validate_chain_der(&[
             include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidUnknownCriticalCertificateExtensionTest2EE.crt").to_vec(),
-            PKITS_CA.to_vec(),
             PKITS_ROOT.to_vec(),
         ]).unwrap();
         assert!(!result.valid);
@@ -1005,14 +993,58 @@ mod tests {
             "{:?}",
             result.errors
         );
+
+        let result = validator.validate_chain_der(&[
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/ValidUnknownNotCriticalCertificateExtensionTest1EE.crt").to_vec(),
+            PKITS_ROOT.to_vec(),
+        ]).unwrap();
+        assert!(
+            result.valid,
+            "unknown noncritical extension: {:?}",
+            result.errors
+        );
     }
 
     #[test]
-    fn certval_intermediate_policy_rejects_missing_key_usage() {
-        // This is an explicit compatibility difference: the previous kernel
-        // allowed an absent CA KeyUsage. certval requires keyCertSign for every
-        // intermediate. Isolate that policy with an existing signed public CA;
-        // do not modify signed certificate bytes or claim a full chain fixture.
+    fn unsigned_anchor_case_rejects_critical_cms_constraint_at_admission() {
+        // Admission-only case: add an extension to a parsed public anchor
+        // without re-signing it. This is not a new signed-chain fixture. Assert
+        // the specific content-policy rejection, not just generic invalidity.
+        let mut anchor = Certificate::from_der(PKITS_ROOT).unwrap();
+        anchor
+            .tbs_certificate
+            .extensions
+            .as_mut()
+            .unwrap()
+            .push(x509_cert::ext::Extension {
+                extn_id: const_oid::ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.18"),
+                critical: true,
+                extn_value: der::asn1::OctetString::new([0x30, 0x00]).unwrap(),
+            });
+        let mut validator = pkits_validator(ChainValidatorConfig::default());
+        validator.trust_anchors = vec![anchor.clone()];
+        let result = validator
+            .validate_parsed_chain(&[
+                Certificate::from_der(PKITS_LEAF).unwrap(),
+                Certificate::from_der(PKITS_CA).unwrap(),
+                anchor,
+            ])
+            .unwrap();
+        assert!(!result.valid);
+        assert!(
+            result.errors.iter().any(|error| {
+                error.contains("unsupported critical extension 1.3.6.1.5.5.7.1.18")
+            }),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn certval_intermediate_policy_preserves_optional_key_usage() {
+        // The Marty policy permits an absent CA KeyUsage. Isolate the upstream
+        // setting with an unchanged signed public CA; this is a policy-level
+        // check, not a claim that the fixture forms a complete signed chain.
         let certificate = Certificate::from_pem(include_str!(
             "../../marty-verification/tests/fixtures/trust_lifecycle/first.pem"
         ))
@@ -1040,6 +1072,17 @@ mod tests {
             Err(certval::Error::PathValidation(
                 certval::PathValidationStatus::InvalidKeyUsage
             ))
+        );
+        let mut settings = certval::CertificationPathSettings::new();
+        settings.set_require_ca_key_usage(false);
+        assert_eq!(
+            certval::check_key_usage(
+                &certval::PkiEnvironment::new(),
+                &settings,
+                &path,
+                &mut certval::CertificationPathResults::new(),
+            ),
+            Ok(())
         );
     }
 
@@ -1660,9 +1703,6 @@ mod tests {
             .distinguished_name
             .push(DnType::CommonName, "Intermediate CA");
         int_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
-        // certval requires intermediate KeyUsage; the absent-extension
-        // compatibility difference has a separate public-fixture regression.
-        int_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
 
         let int_key = remote_key();
         let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);

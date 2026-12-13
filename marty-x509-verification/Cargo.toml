@@ -9,7 +9,7 @@ rust-version.workspace = true
 description = "Offline X.509 trust-chain verification kernel"
 
 [dependencies]
-certval = { git = "https://github.com/ElevenID/rust-pki", rev = "ceb5e687dde9e0464f0e881f39b9bda562030390", default-features = false, features = ["std"] }
+certval = { git = "https://github.com/ElevenID/rust-pki", rev = "c0913a20b45d4ef81570e91ee8aa831e71fc7745", default-features = false, features = ["std"] }
 # Keep certval's ASN.1 types at the DER boundary with the current Marty types.
 der-certval = { package = "der", version = "0.8.3", default-features = false, features = ["alloc"] }
 spki-certval = { package = "spki", version = "0.8", default-features = false, features = ["alloc"] }

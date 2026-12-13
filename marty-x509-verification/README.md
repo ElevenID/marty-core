@@ -5,7 +5,7 @@ checks to `certval`, using the existing `marty-crypto` verification backend.
 The public `ChainValidator` API remains the integration boundary.
 
 The dependency is pinned to ElevenID/rust-pki commit
-`ceb5e687dde9e0464f0e881f39b9bda562030390`. Default features are disabled;
+`c0913a20b45d4ef81570e91ee8aa831e71fc7745`. Default features are disabled;
 only `std` is selected. The fork makes the bundled RustCrypto callbacks optional.
 Marty registers its own hashing and signature-verification callbacks, preserving
 algorithm parameters through a DER bridge between the two ASN.1 crate versions.
@@ -15,49 +15,92 @@ provider is selected by this integration.
 ## Scope and compatibility
 
 Configured anchors and intermediates, ordered supplied chains, exact supplied
-certificate timestamps, target key usage, and existing CRL/OCSP switches and
-hard/soft failure handling remain owned by Marty. Existing authenticated
-revocation helpers are retained. Existing certificate-admission restrictions
-remain explicit guards around the generic validator.
+certificate timestamps, target key-usage policy, and existing CRL/OCSP switches
+and hard/soft failure handling remain owned by Marty. Existing authenticated
+revocation helpers are retained.
+
+The refinement delegates ordinary critical-extension processing and duplicate
+extension rejection to certval. Marty retains a specific rejection of critical
+CMS-content constraints in supplied certificates, whose application semantics
+this verifier does not implement. The prior four unsupported name/policy
+constraint profiles, exact supplied-name matching, and exact-name path-length
+counting remain explicit admission rules; this change does not enable additional
+document profiles.
+
+Two compatibility gaps from the first trial are addressed in the fork:
+
+- `require_ca_key_usage` defaults to true upstream. Marty explicitly disables the
+  presence requirement, preserving its original treatment of an absent CA
+  KeyUsage extension. A present extension must still decode and permit
+  certificate signing.
+- An anchor with no path-length constraint leaves the caller's configured
+  initial bound in effect. Explicit anchor limits still restrict that bound.
+  Certval's default initial bound remains 15; Marty selects 255, and the
+  standalone example separately limits supplied chains to eight certificates.
 
 This is a qualification trial, with these known behavior differences:
 
-- Intermediates must contain KeyUsage with `keyCertSign`; the old generic kernel
-  permitted an absent KeyUsage extension.
 - Configured intermediate completion receives full generic path validation.
 - A lone, exactly configured self-issued root also has its self-signature checked.
 - Path diagnostics can differ in wording and aggregation, and upstream can reject
   additional malformed certificate profiles.
-- An explicitly supplied anchor with no path-length limit can retain certval's
-  default ceiling of 15, even with a larger initial path-length setting.
+- Duplicate extensions are rejected when certval parses certificate-form trust
+  anchors, including configured anchors omitted from the supplied chain. The
+  original kernel did not inspect those omitted anchors for duplicates.
 
 The separate eMRTD and CMS paths are outside this trial.
 
-## Maintenance result
+## Maintenance ownership
 
-The initial replacement does **not** reduce custom production Rust code. Before
-tests, the original chain module had 863 physical lines. The candidate has 867
-chain-module lines plus an 88-line crypto provider: a net increase of 92 lines.
-These counts include comments and blank lines, and exclude tests, manifests,
-policy checks, and this document. They are not a measure of correctness.
+| Responsibility | Maintained by |
+|---|---|
+| Generic path-validation sequence and signature orchestration | certval |
+| Generic CA, KeyUsage, processed-critical-extension, and duplicate-extension rules | certval |
+| Configured trust, candidate selection, supplied ordering, and document-profile admission | Marty |
+| Exact supplied-certificate time and the selected crypto backend | Marty |
+| Authenticated CRL/OCSP evidence and hard/soft policy | Marty |
+| DER-version bridge, public results, and compatibility qualification | Marty |
 
-The trial proves that the provider boundary can work, but does not establish the
-code-removal benefit that motivated adoption. Production adoption should remain
-a separate decision after resolving the compatibility differences and the
-maintenance tradeoff.
+The first published trial added 92 physical production Rust lines: 863 original
+chain-module lines became 867 chain-module lines plus an 88-line provider. These
+counts include comments and blank lines, and exclude tests, manifests, policy
+checks, and this document. Line count alone does not measure the maintenance
+benefit of delegating generic validation rules.
+
+The refined chain module has 844 physical lines. Including the same 88-line
+provider, the total is 932: 23 fewer than the first trial and 69 more than the
+original kernel. The substantive change is the removal of two duplicated
+general-validation rules from the adapter. The combined source remains larger
+than the original kernel.
+
+This refinement removes duplicated critical-extension policy and extension
+uniqueness machinery from Marty. It still reuses a fork: the proposed changes
+have not been accepted by the upstream maintainer. The optional-provider change
+remains on its own branch; general validation refinements are separate commits
+on a followup branch. Production adoption remains a separate decision after
+resolving the remaining compatibility and operational qualification work.
 
 ## Verification
 
-The full crate suite passes 19 tests against the pinned fork. Fourteen existing
+The full crate suite passes 20 tests against the pinned fork. Fourteen existing
 tests require disposable OpenBao Transit and scoped certificate signers and
 remain ignored; no result is claimed for them. New tests reuse signed public
 fixtures and cover valid paths, explicit trust, input ordering, selected policy
-boundaries, missing revocation evidence, and the crypto-provider bridge.
+boundaries, missing revocation evidence, and the crypto-provider bridge. The
+missing-CA-KeyUsage case is a policy-level check using an unchanged public CA;
+it does not claim a complete signed chain. The constructed CMS-content-constraint
+case checks a specific admission failure and is explicitly not a re-signed
+certificate fixture.
 
 The standalone offline-chain-headless example also passes its 12 tests against
 the same pinned fork. Its independent lockfile changes only for the new dependency
 graph and the required DER version update. Clippy with warnings denied, formatting,
 and the verification-only feature-boundary checks pass.
+
+The fork's combined provider-only `std,revocation` library and integration test
+run passes 167 tests. Its focused checks cover duplicate constructor inputs,
+original byte preservation, absent/zero/tighter/wide anchor limits, and genuinely
+absent versus malformed or forbidden CA KeyUsage.
 
 ```sh
 cargo test --locked -p marty-x509-verification
