@@ -4400,6 +4400,7 @@ dependencies = [
  "marty-crypto-test-support",
  "pem-rfc7468 0.7.0",
  "rcgen",
+ "rsa",
  "serde",
  "serde_json",
  "sha2 0.10.9",

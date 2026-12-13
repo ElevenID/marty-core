@@ -2,7 +2,10 @@
 
 This branch evaluates delegating the shared certificate validator's generic path
 checks to `certval`, using the existing `marty-crypto` verification backend.
-The public `ChainValidator` API remains the integration boundary.
+The public `ChainValidator` API remains the low-level integration boundary.
+Governed credential callers resolve the selected Marty Trust Profile through
+`marty-verification::certificate_policy`; see
+[`docs/certificate-trust-policy.md`](../docs/certificate-trust-policy.md).
 
 The dependency is pinned to ElevenID/rust-pki commit
 `c0913a20b45d4ef81570e91ee8aa831e71fc7745`. Default features are disabled;
@@ -41,14 +44,17 @@ Two compatibility gaps from the first trial are addressed in the fork:
 This is a qualification trial, with these known behavior differences:
 
 - Configured intermediate completion receives full generic path validation.
-- A lone, exactly configured self-issued root also has its self-signature checked.
+- The compatibility API checks a lone configured self-issued root's self-signature.
+  The governed API uses the profile's explicit direct-pin self-signature choice.
 - Path diagnostics can differ in wording and aggregation, and upstream can reject
   additional malformed certificate profiles.
 - Duplicate extensions are rejected when certval parses certificate-form trust
   anchors, including configured anchors omitted from the supplied chain. The
   original kernel did not inspect those omitted anchors for duplicates.
 
-The separate eMRTD and CMS paths are outside this trial.
+The governed mdoc, eMRTD, and existing JSON DTC adapters now consume the resolved
+profile. Their credential-format checks remain owned by those adapters; certval
+does not replace SOD integrity, holder binding, or credential lifecycle status.
 
 ## Maintenance ownership
 
@@ -61,13 +67,14 @@ The separate eMRTD and CMS paths are outside this trial.
 | Authenticated CRL/OCSP evidence and hard/soft policy | Marty |
 | DER-version bridge, public results, and compatibility qualification | Marty |
 
-The first published trial added 92 physical production Rust lines: 863 original
+Before the protocol-policy integration, the first published trial added 92
+physical production Rust lines: 863 original
 chain-module lines became 867 chain-module lines plus an 88-line provider. These
 counts include comments and blank lines, and exclude tests, manifests, policy
 checks, and this document. Line count alone does not measure the maintenance
 benefit of delegating generic validation rules.
 
-The refined chain module has 844 physical lines. Including the same 88-line
+That earlier refinement had 844 physical chain-module lines. Including its 88-line
 provider, the total is 932: 23 fewer than the first trial and 69 more than the
 original kernel. The substantive change is the removal of two duplicated
 general-validation rules from the adapter. The combined source remains larger
@@ -80,9 +87,9 @@ remains on its own branch; general validation refinements are separate commits
 on a followup branch. Production adoption remains a separate decision after
 resolving the remaining compatibility and operational qualification work.
 
-## Verification
+## Earlier trial verification
 
-The full crate suite passes 20 tests against the pinned fork. Fourteen existing
+The pre-policy trial passed 20 tests against the pinned fork. Fourteen existing
 tests require disposable OpenBao Transit and scoped certificate signers and
 remain ignored; no result is claimed for them. New tests reuse signed public
 fixtures and cover valid paths, explicit trust, input ordering, selected policy

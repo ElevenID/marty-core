@@ -42,6 +42,7 @@ pub mod dtc;
 /// let _ = sign_dtc_json("{}");
 /// ```
 mod dtc_local_signing_compile_boundary {}
+pub mod certificate_policy;
 #[cfg(feature = "csca")]
 pub mod eac;
 #[cfg(feature = "csca")]

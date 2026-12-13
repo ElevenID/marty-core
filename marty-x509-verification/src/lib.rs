@@ -3,6 +3,7 @@
 
 pub mod chain;
 mod crypto_provider;
+pub mod policy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {

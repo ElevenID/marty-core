@@ -297,7 +297,8 @@ pub fn validate_crl_for_certificate(
     validate_crl_for_certificate_at(crl_der, cert_der, issuer_der, crl_unix_now()?)
 }
 
-fn validate_crl_for_certificate_at(
+/// Authenticate certificate-bound CRL evidence at an explicit verifier observation.
+pub fn validate_crl_for_certificate_at(
     crl_der: &[u8],
     cert_der: &[u8],
     issuer_der: &[u8],

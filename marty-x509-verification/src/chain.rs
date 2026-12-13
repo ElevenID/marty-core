@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use x509_cert::Certificate;
 
+use crate::policy::{CertificateValidationPolicy, DirectPinSelfSignature, TrustAnchorTreatment};
 use crate::{VerificationError, VerificationResult};
 
 /// Result of certificate chain validation.
@@ -155,6 +156,10 @@ pub struct ChainValidator {
     crls: Vec<Vec<u8>>,
     /// DER OCSP responses for certificate-bound authenticated checking.
     ocsp_responses: Vec<Vec<u8>>,
+    /// Governed policy is separate from the explicit legacy configuration API.
+    policy: Option<CertificateValidationPolicy>,
+    /// Set only after an exact configured leaf pin has matched.
+    directly_pinned: bool,
 }
 
 impl ChainValidator {
@@ -166,6 +171,8 @@ impl ChainValidator {
             config: ChainValidatorConfig::default(),
             crls: Vec::new(),
             ocsp_responses: Vec::new(),
+            policy: None,
+            directly_pinned: false,
         }
     }
 
@@ -177,6 +184,8 @@ impl ChainValidator {
             config,
             crls: Vec::new(),
             ocsp_responses: Vec::new(),
+            policy: None,
+            directly_pinned: false,
         }
     }
 
@@ -188,7 +197,50 @@ impl ChainValidator {
             config,
             crls: self.crls.clone(),
             ocsp_responses: self.ocsp_responses.clone(),
+            policy: self.policy.clone(),
+            directly_pinned: self.directly_pinned,
         }
+    }
+
+    /// Apply concrete supported policy without resolving any protocol or trust source.
+    pub fn with_policy(
+        config: ChainValidatorConfig,
+        policy: CertificateValidationPolicy,
+    ) -> VerificationResult<Self> {
+        policy.validate().map_err(VerificationError::internal)?;
+        let mut validator = Self::with_config(config);
+        validator.policy = Some(policy);
+        Ok(validator)
+    }
+
+    /// Validate a chain whose leaf exactly matches a configured direct pin.
+    /// A presented terminus is used only for this exact leaf's supplied chain;
+    /// it never becomes authority for another certificate.
+    pub fn validate_pinned_chain_der(
+        &self,
+        chain_der: &[Vec<u8>],
+    ) -> VerificationResult<ChainValidationResult> {
+        let chain = chain_der
+            .iter()
+            .map(|der| {
+                Certificate::from_der(der)
+                    .map_err(|error| VerificationError::der_error(error.to_string()))
+            })
+            .collect::<VerificationResult<Vec<_>>>()?;
+        let Some(target) = chain.first() else {
+            return Ok(ChainValidationResult::failure(
+                "Empty certificate chain".into(),
+            ));
+        };
+        if self.policy.is_none() || !self.trust_anchors.iter().any(|pin| pin == target) {
+            return Ok(ChainValidationResult::failure(
+                "No exact governed issuer pin matched".into(),
+            ));
+        }
+        let mut pinned = self.configured(self.config.clone());
+        pinned.trust_anchors = vec![chain.last().expect("nonempty above").clone()];
+        pinned.directly_pinned = true;
+        pinned.validate_parsed_chain(&chain)
     }
 
     /// Add a trust anchor from PEM.
@@ -357,14 +409,14 @@ impl ChainValidator {
                 }
             } else {
                 for (i, cert) in chain.iter().enumerate() {
-                    if self.is_configured_trust_anchor(cert) {
+                    if self.is_configured_trust_anchor(cert) && !(self.directly_pinned && i == 0) {
                         continue;
                     }
-                    match self.check_revocation(cert, chain) {
+                    match self.check_revocation(cert, chain, now) {
                         Ok(false) => {} // Not revoked
                         Ok(true) => {
                             let msg = format!("Certificate {} is revoked", i);
-                            if self.config.revocation_mode == "hard_fail" {
+                            if self.policy.is_some() || self.config.revocation_mode == "hard_fail" {
                                 result.valid = false;
                                 result.errors.push(msg);
                             } else {
@@ -398,14 +450,16 @@ impl ChainValidator {
                 }
             } else {
                 for (index, cert) in chain.iter().enumerate() {
-                    if self.is_configured_trust_anchor(cert) {
+                    if self.is_configured_trust_anchor(cert)
+                        && !(self.directly_pinned && index == 0)
+                    {
                         continue;
                     }
-                    match self.check_ocsp_status(cert, chain) {
+                    match self.check_ocsp_status(cert, chain, now) {
                         Ok(false) => {}
                         Ok(true) => {
                             let message = format!("Certificate {index} is revoked by OCSP");
-                            if self.config.revocation_mode == "hard_fail" {
+                            if self.policy.is_some() || self.config.revocation_mode == "hard_fail" {
                                 result.valid = false;
                                 result.errors.push(message);
                             } else {
@@ -434,11 +488,24 @@ impl ChainValidator {
         let not_before = cert.tbs_certificate.validity.not_before.to_system_time();
         let not_after = cert.tbs_certificate.validity.not_after.to_system_time();
 
-        if now < not_before {
+        let skew = Duration::from_secs(
+            self.policy
+                .as_ref()
+                .map_or(0, |policy| u64::from(policy.max_clock_skew_seconds)),
+        );
+        if now
+            .checked_add(skew)
+            .ok_or("Certificate clock skew is out of range")?
+            < not_before
+        {
             return Err("Certificate not yet valid".to_string());
         }
 
-        if now > not_after {
+        if now
+            .checked_sub(skew)
+            .ok_or("Certificate clock skew is out of range")?
+            > not_after
+        {
             return Err("Certificate has expired".to_string());
         }
 
@@ -472,7 +539,9 @@ impl ChainValidator {
         // Preserve the caller's complete, ordered chain. A path builder that
         // silently discarded one of those certificates would change this API.
         for anchor in &self.trust_anchors {
-            if ((last == anchor && last.tbs_certificate.subject == last.tbs_certificate.issuer)
+            if ((last == anchor
+                && (self.directly_pinned
+                    || last.tbs_certificate.subject == last.tbs_certificate.issuer))
                 || last.tbs_certificate.issuer == anchor.tbs_certificate.subject)
                 && try_path(anchor, None)
             {
@@ -520,6 +589,68 @@ impl ChainValidator {
 
         let target = chain.first().ok_or("Empty certificate chain")?;
         let anchor = chain.last().ok_or("No trust anchor configured")?;
+
+        if let Some(policy) = &self.policy {
+            if chain.len() > usize::from(policy.max_chain_depth) {
+                return Err("Certificate chain exceeds the governed maximum depth".into());
+            }
+            if !policy.allow_self_signed
+                && target.tbs_certificate.subject == target.tbs_certificate.issuer
+            {
+                return Err("Self-issued target is not allowed by the governed policy".into());
+            }
+            for certificate in chain {
+                policy.check_public_key(certificate)?;
+            }
+            for certificate in chain.iter().skip(1) {
+                let usage = certificate
+                    .tbs_certificate
+                    .get::<x509_cert::ext::pkix::KeyUsage>()
+                    .map_err(|_| "Invalid CA KeyUsage")?;
+                match usage {
+                    Some((_, usage)) if !usage.key_cert_sign() => {
+                        return Err("CA KeyUsage lacks keyCertSign".into())
+                    }
+                    None if policy.require_key_usage => {
+                        return Err("CA certificate lacks required KeyUsage".into())
+                    }
+                    _ => {}
+                }
+            }
+            for certificate in chain.iter().take(chain.len().saturating_sub(1)) {
+                policy.check_signature_algorithm(certificate)?;
+            }
+            if chain.len() == 1
+                && (!self.directly_pinned
+                    || policy.certificate_policy.direct_pin_self_signature
+                        == DirectPinSelfSignature::Require)
+            {
+                policy.check_signature_algorithm(target)?;
+            }
+            // The document-signing target's digitalSignature usage is mandatory;
+            // require_key_usage only changes absence on CA certificates.
+            let usage = target
+                .tbs_certificate
+                .get::<x509_cert::ext::pkix::KeyUsage>()
+                .map_err(|_| "Invalid target KeyUsage")?
+                .ok_or("Target certificate lacks KeyUsage")?
+                .1;
+            if !usage.digital_signature() {
+                return Err("Target KeyUsage lacks digitalSignature".into());
+            }
+            if policy.certificate_policy.trust_anchor_validity == TrustAnchorTreatment::Always {
+                self.check_validity(anchor, now)?;
+            }
+            if chain.len() > supplied_len {
+                for certificate in chain
+                    .iter()
+                    .skip(supplied_len)
+                    .take(chain.len() - supplied_len - 1)
+                {
+                    self.check_validity(certificate, now)?;
+                }
+            }
+        }
 
         // Keep 11ID's supplied-chain and document-profile admission rules.
         // certval's immutable input constructors reject duplicate extensions.
@@ -643,19 +774,33 @@ impl ChainValidator {
         // Every anchor above was selected from self.trust_anchors. No system or
         // WebPKI trust store is consulted, and no caller-supplied root is promoted.
         settings.set_require_ta_store(false);
-        settings
-            .set_enforce_trust_anchor_constraints(supplied_len > 1 && supplied_len == chain.len());
+        settings.set_enforce_trust_anchor_constraints(
+            !(self.directly_pinned && chain.len() == 1)
+                && ((supplied_len > 1 && supplied_len == chain.len())
+                    || self.policy.as_ref().is_some_and(|policy| {
+                        policy.certificate_policy.trust_anchor_constraints
+                            == TrustAnchorTreatment::Always
+                    })),
+        );
         // The existing policy checks exact SystemTime validity on supplied
         // certificates above, including an explicitly supplied root. A configured
         // anchor omitted by the caller is not subject to certificate expiry.
         settings.set_enforce_trust_anchor_validity(false);
         // Algorithm/key policy remains in the existing Marty crypto provider;
         // adopting certval must not silently introduce its default RSA floor.
-        settings.set_min_rsa_modulus_bits(0);
+        settings.set_min_rsa_modulus_bits(
+            self.policy
+                .as_ref()
+                .map_or(0, |policy| policy.min_key_size_rsa),
+        );
         settings.set_initial_path_length_constraint(u8::MAX);
         // Preserve RFC 5280's optional CA KeyUsage behavior: if the extension
         // is present, keyCertSign remains mandatory and malformed values fail.
-        settings.set_require_ca_key_usage(false);
+        settings.set_require_ca_key_usage(
+            self.policy
+                .as_ref()
+                .is_some_and(|policy| policy.require_key_usage),
+        );
         // CRL/OCSP policy remains in the authenticated Marty adapters below:
         // separate switches, freshness, all supplied evidence, and hard/soft fail.
         settings.set_check_revocation_status(false);
@@ -663,8 +808,18 @@ impl ChainValidator {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs());
         settings.set_time_of_interest(
-            TimeOfInterest::from_unix_secs(unix_seconds)
-                .map_err(|error| format!("Invalid validation time: {error}"))?,
+            if self
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.max_clock_skew_seconds != 0)
+            {
+                // Every selected non-anchor and each policy-covered anchor has
+                // already passed the exact SystemTime check with this skew.
+                TimeOfInterest::disabled()
+            } else {
+                TimeOfInterest::from_unix_secs(unix_seconds)
+                    .map_err(|error| format!("Invalid validation time: {error}"))?
+            },
         );
 
         let usage_bits = self
@@ -687,13 +842,32 @@ impl ChainValidator {
         settings.set_target_key_usage(KeyUsageSettings::new_truncated(usage_bits));
 
         let mut environment = PkiEnvironment::new();
-        environment.add_validate_path_callback(certval::validate_path_rfc5280);
+        let pin_without_self_signature = self.directly_pinned
+            && chain.len() == 1
+            && self.policy.as_ref().is_some_and(|policy| {
+                policy.certificate_policy.direct_pin_self_signature
+                    == DirectPinSelfSignature::NotRequired
+            });
+        environment.add_validate_path_callback(if pin_without_self_signature {
+            validate_exact_pin_constraints
+        } else {
+            certval::validate_path_rfc5280
+        });
         crate::crypto_provider::populate_crypto_providers(&mut environment);
         let (_, _, outcome) = certval::validate_one_path_local(&environment, &settings, &path);
         outcome.map_err(certval_error)
     }
 
-    fn check_revocation(&self, cert: &Certificate, chain: &[Certificate]) -> Result<bool, String> {
+    fn check_revocation(
+        &self,
+        cert: &Certificate,
+        chain: &[Certificate],
+        now: SystemTime,
+    ) -> Result<bool, String> {
+        let now = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "Revocation observation precedes Unix epoch")?
+            .as_secs();
         let cert_der = cert
             .to_der()
             .map_err(|e| format!("Failed to encode certificate for revocation check: {e}"))?;
@@ -716,10 +890,11 @@ impl ChainValidator {
                 let issuer_der = issuer
                     .to_der()
                     .map_err(|e| format!("Failed to encode CRL issuer: {e}"))?;
-                match marty_crypto::crl::validate_crl_for_certificate(
+                match marty_crypto::crl::validate_crl_for_certificate_at(
                     crl_der,
                     &cert_der,
                     &issuer_der,
+                    now,
                 ) {
                     Ok(status) => {
                         valid_evidence = true;
@@ -741,7 +916,16 @@ impl ChainValidator {
         }
     }
 
-    fn check_ocsp_status(&self, cert: &Certificate, chain: &[Certificate]) -> Result<bool, String> {
+    fn check_ocsp_status(
+        &self,
+        cert: &Certificate,
+        chain: &[Certificate],
+        now: SystemTime,
+    ) -> Result<bool, String> {
+        let now = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "Revocation observation precedes Unix epoch")?
+            .as_secs();
         let cert_der = cert
             .to_der()
             .map_err(|error| format!("Failed to encode certificate for OCSP: {error}"))?;
@@ -764,10 +948,11 @@ impl ChainValidator {
                 let issuer_der = issuer
                     .to_der()
                     .map_err(|error| format!("Failed to encode OCSP issuer: {error}"))?;
-                match marty_crypto::ocsp::validate_ocsp_response(
+                match marty_crypto::ocsp::validate_ocsp_response_at(
                     response_der,
                     &cert_der,
                     &issuer_der,
+                    now,
                 ) {
                     Ok(response) => match response.cert_status {
                         marty_crypto::ocsp::OcspCertStatus::Good => valid_good_evidence = true,
@@ -807,6 +992,38 @@ impl Default for ChainValidator {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Exact issuer-key pinning authenticates identity independently of a certificate
+/// self-signature. Still run generic structural, usage and critical-extension
+/// processing; only name chaining and the unneeded self-signature are absent.
+fn validate_exact_pin_constraints(
+    environment: &certval::PkiEnvironment,
+    settings: &certval::CertificationPathSettings,
+    path: &certval::CertificationPath,
+    results: &mut certval::CertificationPathResults,
+) -> certval::Result<()> {
+    certval::check_validity(environment, settings, path, results)?;
+    certval::check_excluded_keys(environment, settings, path, results)?;
+    certval::check_key_sizes(environment, settings, path, results)?;
+    certval::check_basic_constraints(environment, settings, path, results)?;
+    certval::validator::policy_graph::check_certificate_policies_graph(
+        environment,
+        settings,
+        path,
+        results,
+    )?;
+    certval::check_key_usage(environment, settings, path, results)?;
+    certval::check_extended_key_usage(environment, settings, path, results)?;
+    // A direct document-signer pin has no hostname/issuer-name selection step.
+    // Generic critical processing below still decodes these name extensions.
+    let mut processed = results.get_processed_extensions();
+    processed.insert(der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.17"));
+    processed.insert(der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.18"));
+    results.set_processed_extensions(processed);
+    certval::check_critical_extensions(environment, settings, path, results)?;
+    results.set_validation_status(certval::PathValidationStatus::Valid);
+    Ok(())
 }
 
 /// Keep stable, human-readable error categories at the public Marty boundary.

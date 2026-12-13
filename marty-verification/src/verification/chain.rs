@@ -23,6 +23,22 @@ impl ChainValidator {
             config,
         ))
     }
+    pub fn with_policy(
+        config: ChainValidatorConfig,
+        policy: marty_x509_verification::policy::CertificateValidationPolicy,
+    ) -> VerificationResult<Self> {
+        marty_x509_verification::chain::ChainValidator::with_policy(config, policy)
+            .map(Self)
+            .map_err(|error| map_error(*error))
+    }
+    pub fn validate_pinned_chain_der(
+        &self,
+        chain: &[Vec<u8>],
+    ) -> VerificationResult<ChainValidationResult> {
+        self.0
+            .validate_pinned_chain_der(chain)
+            .map_err(|error| map_error(*error))
+    }
     pub fn configured(&self, config: ChainValidatorConfig) -> Self {
         Self(self.0.configured(config))
     }

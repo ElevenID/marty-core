@@ -98,7 +98,14 @@ where
         let authority = Certificate::from_der(request.status_authority_certificate_der())
             .map_err(|_| "invalid authenticated status authority")?;
         let recording = RecordedCrls::new(fetcher);
-        authenticate(&parsed, &authority, &recording, initial).await?;
+        authenticate_with_policy(
+            &parsed,
+            &authority,
+            &recording,
+            initial,
+            request.certificate_policy(),
+        )
+        .await?;
         // A final pass may only replay the exact observed CRLs. It cannot do a
         // second network round trip and silently extend the observation window.
         recording.sealed.store(true, Ordering::SeqCst);
@@ -109,7 +116,14 @@ where
         request
             .revalidate_at(final_time)
             .map_err(|_| "mdoc status source expired")?;
-        authenticate(&parsed, &authority, &recording, final_time).await?;
+        authenticate_with_policy(
+            &parsed,
+            &authority,
+            &recording,
+            final_time,
+            request.certificate_policy(),
+        )
+        .await?;
         let mut until = parsed.valid_until(final_time)?.min(request.valid_until());
         for certificate in parsed.chain.iter() {
             until = until.min(certificate_expiry(&certificate.inner)?);
@@ -299,14 +313,40 @@ impl ParsedToken {
     }
 }
 
-async fn authenticate<R: RevocationFetcher>(
+async fn authenticate_with_policy<R: RevocationFetcher>(
     parsed: &ParsedToken,
     authority: &Certificate,
     fetcher: &R,
     now: OffsetDateTime,
+    policy: Option<&crate::certificate_policy::ResolvedCertificatePolicy>,
 ) -> Result<(), String> {
     parsed.valid_until(now)?;
     verify_signature(&parsed.cose, &parsed.chain)?;
+    if let Some(policy) = policy {
+        let algorithm = match &parsed.cose.protected.header.alg {
+            Some(RegisteredLabelWithPrivate::Assigned(iana::Algorithm::ES256)) => "ES256",
+            Some(RegisteredLabelWithPrivate::Assigned(iana::Algorithm::ES384)) => "ES384",
+            _ => return Err("Unsupported governed mdoc status algorithm".into()),
+        };
+        if !policy.allows_signature_algorithm(algorithm) {
+            return Err("mdoc status signature algorithm is not allowed by TrustProfile".into());
+        }
+        let chain = parsed
+            .chain
+            .iter()
+            .map(|certificate| {
+                certificate
+                    .inner
+                    .to_der()
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        policy.validate_status_chain_at(
+            &chain,
+            &authority.to_der().map_err(|error| error.to_string())?,
+            now,
+        )?;
+    }
     let registry = TrustAnchorRegistry {
         anchors: vec![TrustAnchor {
             certificate: authority.clone(),

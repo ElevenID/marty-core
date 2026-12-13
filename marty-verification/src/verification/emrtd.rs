@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use x509_cert::Certificate;
 
+use crate::certificate_policy::{CertificatePolicyProvenance, ResolvedCertificatePolicy};
 use crate::error::{VerificationError, VerificationResult};
 use crate::trust_anchor::{CscaRegistry, TrustPurpose, TrustRegistry};
 
@@ -38,6 +39,9 @@ pub struct EmrtdVerificationResult {
     pub dg_hash_status: HashStatus,
     /// DSC revocation status (requires CRLs to be provided via options).
     pub revocation_status: RevocationStatus,
+    /// The governed certificate policy actually evaluated, when this path was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_policy: Option<CertificatePolicyProvenance>,
 }
 
 impl Default for EmrtdVerificationResult {
@@ -55,6 +59,7 @@ impl Default for EmrtdVerificationResult {
             sod_signature_status: SignatureStatus::Unknown,
             dg_hash_status: HashStatus::Unknown,
             revocation_status: RevocationStatus::Unchecked,
+            certificate_policy: None,
         }
     }
 }
@@ -270,6 +275,37 @@ fn validate_emrtd_certificate_profiles(
 ) -> VerificationResult<()> {
     use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
 
+    validate_document_signer_profile(dsc)?;
+    let csca_constraints = csca
+        .tbs_certificate
+        .get::<BasicConstraints>()
+        .map_err(|error| VerificationError::der_error(error.to_string()))?
+        .ok_or_else(|| {
+            VerificationError::internal("CSCA lacks required BasicConstraints".to_string())
+        })?
+        .1;
+    if !csca_constraints.ca {
+        return Err(VerificationError::internal(
+            "CSCA certificate is not authorized as a CA".to_string(),
+        ));
+    }
+    if let Some((_, key_usage)) = csca
+        .tbs_certificate
+        .get::<KeyUsage>()
+        .map_err(|error| VerificationError::der_error(error.to_string()))?
+    {
+        if !key_usage.key_cert_sign() {
+            return Err(VerificationError::internal(
+                "CSCA KeyUsage lacks keyCertSign".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_document_signer_profile(dsc: &Certificate) -> VerificationResult<()> {
+    use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
+
     if let Some((_, constraints)) = dsc
         .tbs_certificate
         .get::<BasicConstraints>()
@@ -295,30 +331,6 @@ fn validate_emrtd_certificate_profiles(
         return Err(VerificationError::internal(
             "Document Signer Certificate KeyUsage lacks digitalSignature".to_string(),
         ));
-    }
-    let csca_constraints = csca
-        .tbs_certificate
-        .get::<BasicConstraints>()
-        .map_err(|error| VerificationError::der_error(error.to_string()))?
-        .ok_or_else(|| {
-            VerificationError::internal("CSCA lacks required BasicConstraints".to_string())
-        })?
-        .1;
-    if !csca_constraints.ca {
-        return Err(VerificationError::internal(
-            "CSCA certificate is not authorized as a CA".to_string(),
-        ));
-    }
-    if let Some((_, key_usage)) = csca
-        .tbs_certificate
-        .get::<KeyUsage>()
-        .map_err(|error| VerificationError::der_error(error.to_string()))?
-    {
-        if !key_usage.key_cert_sign() {
-            return Err(VerificationError::internal(
-                "CSCA KeyUsage lacks keyCertSign".to_string(),
-            ));
-        }
     }
     Ok(())
 }
@@ -420,9 +432,159 @@ pub fn verify_emrtd(
         }
     }
 
+    finish_emrtd_verification(sod, data_groups, result, None)
+}
+
+/// Verify a passport against a resolved, verifier-authorized Marty Trust Profile.
+///
+/// The raw SOD determines both the signer certificate and committed data-group
+/// hashes. Separate fields in a caller's parsed object cannot replace them.
+pub fn verify_emrtd_with_policy_at(
+    sod: &SecurityObject,
+    data_groups: &HashMap<u8, Vec<u8>>,
+    policy: &ResolvedCertificatePolicy,
+    now: time::OffsetDateTime,
+) -> EmrtdVerificationResult {
+    let mut result = EmrtdVerificationResult {
+        country: sod.signer_certificate.country.clone(),
+        certificate_policy: Some(policy.provenance().clone()),
+        ..Default::default()
+    };
+    if let Err(error) = policy.require_format("ICAO_EMRTD") {
+        result.errors.push(error);
+        result.error_codes.push("EMRTD_POLICY_UNSUPPORTED".into());
+        return result;
+    }
+    // Passive authentication does not establish a passport's issuance time,
+    // complete validity interval, or current document lifecycle status. Do not
+    // substitute DSC validity or a successful certificate CRL check for those
+    // distinct credential claims.
+    let supported_time = policy
+        .validate_credential_validity_at(None, None, now)
+        .and_then(|()| policy.validate_credential_issued_at(None, now));
+    if let Err(error) = supported_time {
+        result.errors.push(format!(
+            "Passport passive authentication cannot satisfy this Trust Profile: {error}"
+        ));
+        result.error_codes.push("EMRTD_POLICY_UNSUPPORTED".into());
+        return result;
+    }
+    if policy.credential_status_hard_fail() {
+        result.errors.push("Trust Profile requires credential status evidence that passport passive authentication does not supply".into());
+        result.error_codes.push("EMRTD_POLICY_UNSUPPORTED".into());
+        return result;
+    }
+    let Some(raw) = sod.raw_sod.as_deref() else {
+        result
+            .errors
+            .push("Governed passport verification requires the raw SOD".into());
+        result.error_codes.push("EMRTD_SOD_UNAVAILABLE".into());
+        return result;
+    };
+    let parsed = match SecurityObject::from_sod_der(raw, result.country.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            result.errors.push(error.to_string());
+            result
+                .error_codes
+                .push("EMRTD_SOD_SIGNATURE_INVALID".into());
+            return result;
+        }
+    };
+    match verify_governed_dsc_chain(&parsed.signer_certificate.certificate, policy, now) {
+        Ok((anchor, warnings)) => {
+            result.dsc_chain_status = ChainStatus::Valid;
+            result.certificate_chain.push(
+                parsed
+                    .signer_certificate
+                    .certificate
+                    .tbs_certificate
+                    .subject
+                    .to_string(),
+            );
+            if result.certificate_chain.first() != Some(&anchor) {
+                result.certificate_chain.push(anchor.clone());
+            }
+            result.trust_anchor_subject = Some(anchor);
+            result.warnings.extend(warnings);
+        }
+        Err(error) => {
+            result.dsc_chain_status = ChainStatus::Invalid;
+            result.errors.push(error.to_string());
+            result.error_codes.push("EMRTD_CHAIN_INVALID".into());
+            return result;
+        }
+    }
+    finish_emrtd_verification(&parsed, data_groups, result, Some(policy))
+}
+
+fn verify_governed_dsc_chain(
+    dsc: &Certificate,
+    policy: &ResolvedCertificatePolicy,
+    now: time::OffsetDateTime,
+) -> VerificationResult<(String, Vec<String>)> {
+    use der::{Decode, Encode};
+
+    validate_document_signer_profile(dsc)?;
+    let dsc_der = dsc
+        .to_der()
+        .map_err(|error| VerificationError::der_error(error.to_string()))?;
+    for pin in policy.pins_pem() {
+        let (_, pin_der) = pem_rfc7468::decode_vec(pin.as_bytes())
+            .map_err(|error| VerificationError::der_error(error.to_string()))?;
+        if pin_der == dsc_der {
+            let validation = policy
+                .validate_chain_der_at(&[dsc_der], now)
+                .map_err(VerificationError::internal)?;
+            if !validation.valid {
+                return Err(VerificationError::internal(validation.errors.join("; ")));
+            }
+            return Ok((dsc.tbs_certificate.subject.to_string(), validation.warnings));
+        }
+    }
+    let mut failures = Vec::new();
+    for root in policy.roots_pem() {
+        let (_, root_der) = pem_rfc7468::decode_vec(root.as_bytes())
+            .map_err(|error| VerificationError::der_error(error.to_string()))?;
+        let csca = Certificate::from_der(&root_der)
+            .map_err(|error| VerificationError::der_error(error.to_string()))?;
+        if csca.tbs_certificate.subject != dsc.tbs_certificate.issuer {
+            continue;
+        }
+        if let Err(error) = validate_emrtd_certificate_profiles(dsc, &csca) {
+            failures.push(error.to_string());
+            continue;
+        }
+        let validation = policy
+            .validate_chain_against_root_der_at(std::slice::from_ref(&dsc_der), &root_der, now)
+            .map_err(VerificationError::internal)?;
+        if validation.valid {
+            return Ok((
+                csca.tbs_certificate.subject.to_string(),
+                validation.warnings,
+            ));
+        }
+        failures.extend(validation.errors);
+    }
+    Err(VerificationError::no_trust_anchor(format!(
+        "DSC did not validate against the selected Trust Profile's CSCA material: {}",
+        failures.join("; "),
+    )))
+}
+
+fn finish_emrtd_verification(
+    sod: &SecurityObject,
+    data_groups: &HashMap<u8, Vec<u8>>,
+    mut result: EmrtdVerificationResult,
+    policy: Option<&ResolvedCertificatePolicy>,
+) -> EmrtdVerificationResult {
     // Step 2: Verify SOD signature (prefer raw SOD when supplied)
     if let Some(raw_sod) = sod.raw_sod.as_deref() {
-        match crate::asn1::sod::verify_sod_signature(raw_sod) {
+        let signature = match policy {
+            Some(policy) => crate::asn1::sod::verify_sod_signature_with_policy(raw_sod, policy),
+            None => crate::asn1::sod::verify_sod_signature(raw_sod),
+        };
+        match signature {
             Ok(true) => result.sod_signature_status = SignatureStatus::Valid,
             Ok(false) => {
                 result.sod_signature_status = SignatureStatus::Invalid;
@@ -474,9 +636,17 @@ pub fn verify_emrtd(
     result.verified = result.dsc_chain_status == ChainStatus::Valid
         && result.sod_signature_status == SignatureStatus::Valid
         && result.dg_hash_status == HashStatus::Valid;
-    result
-        .warnings
-        .push("DSC revocation was not checked because no CRL evidence was supplied".to_string());
+    if let Some(policy) = policy {
+        if policy.requires_credential_status() {
+            result.warnings.push("Current passport lifecycle status is unavailable; the Trust Profile permits a soft failure".into());
+        }
+        // Certificate revocation, when required, was evaluated by the shared
+        // policy validator. Keep the distinct passport-status field Unchecked.
+    } else {
+        result.warnings.push(
+            "DSC revocation was not checked because no CRL evidence was supplied".to_string(),
+        );
+    }
 
     result
 }
@@ -666,6 +836,7 @@ mod tests {
             sod_signature_status: SignatureStatus::Valid,
             dg_hash_status: HashStatus::Valid,
             revocation_status: RevocationStatus::Unchecked,
+            certificate_policy: None,
         };
 
         assert!(result.verified);

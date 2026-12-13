@@ -369,7 +369,8 @@ pub fn validate_ocsp_response(
     validate_ocsp_response_at(response_der, cert_der, issuer_der, ocsp_unix_now()?)
 }
 
-fn validate_ocsp_response_at(
+/// Authenticate certificate-bound OCSP evidence at an explicit verifier observation.
+pub fn validate_ocsp_response_at(
     response_der: &[u8],
     cert_der: &[u8],
     issuer_der: &[u8],
