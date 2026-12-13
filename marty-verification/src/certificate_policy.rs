@@ -964,6 +964,19 @@ mod tests {
     }
 
     #[test]
+    fn legacy_json_dtc_cannot_claim_the_canonical_icao_format() {
+        let (root, _, now) = public_pss_chain();
+        let policy = resolve(&profile(&root, "ROOT_CA")).unwrap();
+        for result in [
+            crate::dtc::verify_dtc_json_with_policy_at("{}", &policy, now),
+            crate::dtc::verify_dtc_json_with_policy_and_status_at("{}", None, &policy, now),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains("ASN.1 DER DTCContentInfo"));
+        }
+    }
+
+    #[test]
     fn governed_public_signed_chain_enforces_algorithms_key_sizes_depth_and_clock() {
         let (root, leaf, now) = public_pss_chain();
         let document = profile(&root, "ROOT_CA");

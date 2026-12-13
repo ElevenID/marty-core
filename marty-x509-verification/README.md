@@ -52,7 +52,7 @@ This is a qualification trial, with these known behavior differences:
   anchors, including configured anchors omitted from the supplied chain. The
   original kernel did not inspect those omitted anchors for duplicates.
 
-The governed mdoc, eMRTD, and existing JSON DTC adapters now consume the resolved
+The governed mdoc and eMRTD adapters now consume the resolved
 profile. Their credential-format checks remain owned by those adapters; certval
 does not replace SOD integrity, holder binding, or credential lifecycle status.
 
