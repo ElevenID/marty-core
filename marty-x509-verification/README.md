@@ -2,10 +2,7 @@
 
 This branch evaluates delegating the shared certificate validator's generic path
 checks to `certval`, using the existing `marty-crypto` verification backend.
-The public `ChainValidator` API remains the low-level integration boundary.
-Governed credential callers resolve the selected Marty Trust Profile through
-`marty-verification::certificate_policy`; see
-[`docs/certificate-trust-policy.md`](../docs/certificate-trust-policy.md).
+The public `ChainValidator` API remains the integration boundary.
 
 The dependency is pinned to ElevenID/rust-pki commit
 `c0913a20b45d4ef81570e91ee8aa831e71fc7745`. Default features are disabled;
@@ -44,17 +41,14 @@ Two compatibility gaps from the first trial are addressed in the fork:
 This is a qualification trial, with these known behavior differences:
 
 - Configured intermediate completion receives full generic path validation.
-- The compatibility API checks a lone configured self-issued root's self-signature.
-  The governed API uses the profile's explicit direct-pin self-signature choice.
+- A lone, exactly configured self-issued root also has its self-signature checked.
 - Path diagnostics can differ in wording and aggregation, and upstream can reject
   additional malformed certificate profiles.
 - Duplicate extensions are rejected when certval parses certificate-form trust
   anchors, including configured anchors omitted from the supplied chain. The
   original kernel did not inspect those omitted anchors for duplicates.
 
-The governed mdoc, eMRTD, and existing JSON DTC adapters now consume the resolved
-profile. Their credential-format checks remain owned by those adapters; certval
-does not replace SOD integrity, holder binding, or credential lifecycle status.
+The separate eMRTD and CMS paths are outside this trial.
 
 ## Maintenance ownership
 
@@ -67,14 +61,13 @@ does not replace SOD integrity, holder binding, or credential lifecycle status.
 | Authenticated CRL/OCSP evidence and hard/soft policy | Marty |
 | DER-version bridge, public results, and compatibility qualification | Marty |
 
-Before the protocol-policy integration, the first published trial added 92
-physical production Rust lines: 863 original
+The first published trial added 92 physical production Rust lines: 863 original
 chain-module lines became 867 chain-module lines plus an 88-line provider. These
 counts include comments and blank lines, and exclude tests, manifests, policy
 checks, and this document. Line count alone does not measure the maintenance
 benefit of delegating generic validation rules.
 
-That earlier refinement had 844 physical chain-module lines. Including its 88-line
+The refined chain module has 844 physical lines. Including the same 88-line
 provider, the total is 932: 23 fewer than the first trial and 69 more than the
 original kernel. The substantive change is the removal of two duplicated
 general-validation rules from the adapter. The combined source remains larger
@@ -87,25 +80,69 @@ remains on its own branch; general validation refinements are separate commits
 on a followup branch. Production adoption remains a separate decision after
 resolving the remaining compatibility and operational qualification work.
 
-## Earlier trial verification
+## Governed Trust Profile verification
 
-The pre-policy trial passed 20 tests against the pinned fork. Fourteen existing
-tests require disposable OpenBao Transit and scoped certificate signers and
-remain ignored; no result is claimed for them. New tests reuse signed public
-fixtures and cover valid paths, explicit trust, input ordering, selected policy
-boundaries, missing revocation evidence, and the crypto-provider bridge. The
+The explicit `ChainValidator::with_policy` path consumes a resolved certificate
+policy. `marty-verification::certificate_policy::resolve_certificate_policy_json`
+compiles it from an already authorized organization Trust Profile; it does not
+fetch or authorize a profile merely because its digest matches. Existing Flow
+and Presentation Policy references remain the policy selectors.
+
+The compiler accepts the canonical protocol time and revocation fields and a
+bounded translation of the known service representation. Conflicting aliases,
+missing certificate choices, unsupported controls, and unresolved remote trust
+or policy references fail before verification. Source purposes may narrow the
+profile authority. Clock, freshness, and cache values preserve their exact
+second units. The snapshot binds the actual profile, effective policy, and
+resolved certificate/revocation material independently.
+
+Governed mdoc, passport, and DTC entry points carry that snapshot through native
+verification. Exact issuer pins remain distinct from CA roots; a pin never skips
+target validity, algorithm/key-size policy, or requested revocation. Certificate
+revocation uses the operation's observed clock and selected skew. Authenticated
+revoked evidence fails even when unavailable evidence has a soft-fail policy.
+Positive result provenance is attached only after that consumer succeeds.
+CRL/OCSP evidence without `nextUpdate` retains the existing 24-hour maximum
+age; that evidence-authentication limit is separate from the profile's cache
+TTL. The status-signer profile retains its required authenticated CRL links,
+while its governed path uses the selected certificate policy once.
+
+This compiler currently supports credential-issuer purpose and inline ROOT_CA
+or certificate PINNED_ISSUER sources. Remote registry/endpoint resolution,
+nonempty issuer identity/Cedar restrictions, and referenced revocation policies
+require an owning adapter and are rejected here. Passport freshness requests
+without an authenticated issuance timestamp and passport status-list requests
+are rejected instead of being silently ignored. Standalone legacy APIs remain
+available but do not claim governed-profile verification.
+
+## Verification
+
+The current governed-policy changes pass the locked, offline library check for
+`marty-verification` with the `csca,mdoc-status-verification` features and default
+features disabled. Focused regressions were added for canonical policy lowering,
+legacy-alias conflicts, source-purpose narrowing, signed mdoc provenance, and
+direct-pin revocation. Their execution did not complete because test compilation
+exhausted the workspace disk; no passing result is claimed for those new tests.
+
+The following results describe the prior certval baseline, before the governed
+TrustProfile changes. Its full crate suite passed 20 tests against the pinned
+fork. Fourteen existing tests require disposable OpenBao Transit and scoped
+certificate signers and remained ignored; no result was claimed for them. Those
+baseline tests reuse signed public fixtures and cover valid paths, explicit
+trust, input ordering, selected policy boundaries, missing revocation evidence,
+and the crypto-provider bridge. The
 missing-CA-KeyUsage case is a policy-level check using an unchanged public CA;
 it does not claim a complete signed chain. The constructed CMS-content-constraint
 case checks a specific admission failure and is explicitly not a re-signed
 certificate fixture.
 
-The standalone offline-chain-headless example also passes its 12 tests against
-the same pinned fork. Its independent lockfile changes only for the new dependency
-graph and the required DER version update. Clippy with warnings denied, formatting,
-and the verification-only feature-boundary checks pass.
+The baseline standalone offline-chain-headless example also passed its 12 tests
+against the same pinned fork. Its independent lockfile changed only for the new
+dependency graph and the required DER version update. Clippy with warnings
+denied, formatting, and the verification-only feature-boundary checks passed.
 
-The fork's combined provider-only `std,revocation` library and integration test
-run passes 167 tests. Its focused checks cover duplicate constructor inputs,
+The baseline fork's combined provider-only `std,revocation` library and integration
+test run passed 167 tests. Its focused checks cover duplicate constructor inputs,
 original byte preservation, absent/zero/tighter/wide anchor limits, and genuinely
 absent versus malformed or forbidden CA KeyUsage.
 
