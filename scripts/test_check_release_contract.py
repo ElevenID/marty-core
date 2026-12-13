@@ -1325,6 +1325,7 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         lane_conditions = {
             "Verify OID4VCI role graphs and security boundaries": "matrix.check == 'oid4vci'",
             "Enforce exact KMS role and public-key graphs": "matrix.check == 'public-key-graphs'",
+            "Check KMS-only Python chain clocks": "matrix.check == 'public-key-graphs'",
             "Prove signing and verification with disposable non-exportable OpenBao keys":
                 "matrix.check == 'live-signing' || matrix.check == 'live-verification'",
         }

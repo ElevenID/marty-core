@@ -203,6 +203,9 @@ jobs:
             printf '%s\n' "$kms_emrtd_tree"
             exit 1
           fi
+      - name: Check KMS-only Python chain clocks
+        if: matrix.check == 'public-key-graphs'
+        run: cargo test --locked -p marty-verification --no-default-features --features kms-only,python --lib bindings::chain::clock_tests
       - name: Prove signing and verification with disposable non-exportable OpenBao keys
         if: matrix.check == 'live-signing' || matrix.check == 'live-verification'
         shell: bash
@@ -275,7 +278,6 @@ jobs:
         run: |
           cargo clippy --locked -p marty-verification --features aamva-client,eudi-client --all-targets -- -D warnings
           cargo test --locked -p marty-verification --features aamva-client,eudi-client --lib
-          cargo test --locked -p marty-verification --no-default-features --features kms-only,python --lib bindings::chain::clock_tests
       - name: Qualify the isolated headless verifier consumer
         if: matrix.check == 'workspace'
         shell: bash
