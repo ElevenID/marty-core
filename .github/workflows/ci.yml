@@ -96,8 +96,12 @@ jobs:
         run: cargo fmt --manifest-path examples/offline-chain-headless/Cargo.toml -- --check
 
   kms-role-graphs:
-    name: KMS Role and Public-Key Graphs
+    name: KMS Role and Public-Key Graphs (${{ matrix.check }})
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [graphs, live-signing]
     env:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
@@ -146,6 +150,7 @@ jobs:
         with:
           version: v0.16.0
       - name: Enforce exact KMS role and public-key graphs
+        if: matrix.check == 'graphs'
         shell: bash
         run: |
           cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc
@@ -195,6 +200,7 @@ jobs:
             exit 1
           fi
       - name: Prove issuer signing with disposable non-exportable OpenBao keys
+        if: matrix.check == 'live-signing'
         shell: bash
         run: bash scripts/test_remote_issuer_live_kms.sh
 
@@ -744,7 +750,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       MATRIX_CARGO_TARGET_DIR: target/feature-matrix
-      MATRIX_FEATURES_COVERED: "1"
+      CI_FEATURE_CHECKS_COVERED: "1"
       USE_ZK_MOCK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
