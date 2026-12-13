@@ -1307,7 +1307,9 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         self.assertIn("        run: cargo test --locked -p marty-oid4vci --benches --no-run", workflow)
         self.assertNotIn("cargo test --locked -p marty-oid4vci --bench ", workflow)
         for job in (kms, lint):
-            self.assertNotIn("\n    if:", job)
+            guard = check_release_contract.PRIVATE_DEPENDABOT_NATIVE_SKIP
+            self.assertEqual(job.count(guard), 1)
+            self.assertNotIn("\n    if:", job.replace(guard, "", 1))
             self.assertNotIn("continue-on-error:", job)
             self.assertIn("      - name: Enable compiler cache", job)
         boundary = check_release_contract.PRIVATE_FORKS_AUTHORIZATION_STEP + "\n"
