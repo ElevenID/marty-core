@@ -30,6 +30,12 @@ jobs:
       fail-fast: false
       matrix:
         language: [actions, c-cpp, python, rust]
+        event: ["${{ github.event_name }}"]
+        exclude:
+          # Rust often finishes after the queue ref disappears. The normal main
+          # push scans the exact protected commit under its durable ref.
+          - event: merge_group
+            language: rust
     permissions:
       actions: read
       contents: read
