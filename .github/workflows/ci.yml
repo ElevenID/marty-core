@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [graphs, live-signing]
+        check: [oid4vci, public-key-graphs, live-signing]
     env:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
@@ -149,8 +149,8 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.16.0
-      - name: Enforce exact KMS role and public-key graphs
-        if: matrix.check == 'graphs'
+      - name: Verify OID4VCI role graphs and security boundaries
+        if: matrix.check == 'oid4vci'
         shell: bash
         run: |
           cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc
@@ -173,6 +173,10 @@ jobs:
           cargo test --locked -p marty-oid4vci --test sd_jwt_wallet_verified_presentation --no-default-features --features kms-only,wallet
           cargo test --locked -p marty-crypto --no-default-features --features signature-verification ed448_requires_explicit_verification_capability
           cargo test --locked -p marty-crypto --no-default-features --features ed448-verification ed448::tests
+      - name: Enforce exact KMS role and public-key graphs
+        if: matrix.check == 'public-key-graphs'
+        shell: bash
+        run: |
           cargo test --locked -p marty-emrtd-issuance
           cargo check --locked -p marty-verification --no-default-features --features kms-only,ephemeral-session-keys --lib
           cargo test --locked -p marty-verification --test open_badges_conformance --no-default-features --features kms-only
@@ -294,12 +298,16 @@ jobs:
           cargo clippy --locked --manifest-path examples/offline-chain-headless/Cargo.toml --all-targets -- -D warnings
 
   affected-tests:
-    name: Affected Rust Tests
+    name: Affected Rust Tests (${{ matrix.check }})
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [workspace, security-and-benchmarks]
     env:
-      # One trusted writer per PR avoids duplicate uploads from parallel lanes.
-      SCCACHE_GHA_RW_MODE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && 'READ_WRITE' || 'READ_ONLY' }}
+      # The workspace member is the sole trusted writer for this matrix.
+      SCCACHE_GHA_RW_MODE: ${{ matrix.check == 'workspace' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && 'READ_WRITE' || 'READ_ONLY' }}
       USE_ZK_MOCK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -340,14 +348,14 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python scripts/ci_affected_packages.py --base "$BASE_SHA" --head "$HEAD_SHA"
       - name: Test the workspace after root dependency changes
-        if: steps.affected.outputs.all == 'true'
+        if: matrix.check == 'workspace' && steps.affected.outputs.all == 'true'
         run: |
           cargo test --locked --workspace --exclude marty-zkp --exclude marty-bindings --features test-fixtures
           # The required lint/compat job already runs the exact EUDI client test.
           cargo test --locked -p marty-bindings --no-default-features
           cargo test --locked -p marty-zkp
       - name: Test affected packages first
-        if: steps.affected.outputs.has_packages == 'true'
+        if: matrix.check == 'workspace' && steps.affected.outputs.has_packages == 'true'
         shell: bash
         env:
           PACKAGES: ${{ steps.affected.outputs.packages }}
@@ -366,7 +374,14 @@ jobs:
             esac
           done
       - name: Exercise private-key and session security boundaries
-        if: steps.affected.outputs.all == 'true' || contains(steps.affected.outputs.packages, 'marty-crypto') || contains(steps.affected.outputs.packages, 'marty-verification') || contains(steps.affected.outputs.packages, 'marty-iso18013') || contains(steps.affected.outputs.packages, 'marty-bindings') || contains(steps.affected.outputs.packages, 'marty-didcomm')
+        if: >-
+          matrix.check == 'security-and-benchmarks' &&
+          (steps.affected.outputs.all == 'true' ||
+           contains(steps.affected.outputs.packages, 'marty-crypto') ||
+           contains(steps.affected.outputs.packages, 'marty-verification') ||
+           contains(steps.affected.outputs.packages, 'marty-iso18013') ||
+           contains(steps.affected.outputs.packages, 'marty-bindings') ||
+           contains(steps.affected.outputs.packages, 'marty-didcomm'))
         run: |
           cargo test --locked -p marty-crypto --no-default-features --features bbs-verification,ecdh,signature-verification,jwk,kdf,ocsp,crl,public-key-codec,symmetric,emrtd-compat
           cargo test --locked -p marty-crypto-test-support
@@ -377,10 +392,12 @@ jobs:
           cargo test --locked -p marty-bindings --no-default-features --features didcomm-encrypted-envelope encrypted_envelope_module_exposes_anoncrypt_only
           cargo test --locked -p marty-didcomm --no-default-features --features did_key,did_web,did_peer,did_jwk,encrypted-envelope
       - name: Smoke marty-oid4vci benchmarks
-        if: steps.affected.outputs.all == 'true' || contains(steps.affected.outputs.packages, 'marty-oid4vci')
+        if: >-
+          matrix.check == 'security-and-benchmarks' &&
+          (steps.affected.outputs.all == 'true' || contains(steps.affected.outputs.packages, 'marty-oid4vci'))
         run: cargo test --locked -p marty-oid4vci --benches --no-run
       - name: Record non-Rust-only change
-        if: steps.affected.outputs.all != 'true' && steps.affected.outputs.has_packages != 'true'
+        if: matrix.check == 'workspace' && steps.affected.outputs.all != 'true' && steps.affected.outputs.has_packages != 'true'
         run: echo "No Rust package tests are needed for the affected-first lane."
 
   zkp-native-security:
@@ -390,6 +407,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Set up private fork access helper
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -405,6 +423,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
+      - name: Check whether the pull request affects Android prover inputs
+        id: android-scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Only the exact synthetic merge can justify skipping the cross-link.
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             [[ "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]] &&
+             [[ "$(git rev-parse --verify HEAD^1)" == "$BASE_SHA" ]] &&
+             [[ "$(git rev-parse --verify HEAD^2)" == "$HEAD_SHA" ]] &&
+             : > "$RUNNER_TEMP/android-scope" &&
+             GITHUB_OUTPUT="$RUNNER_TEMP/android-scope" python3 scripts/ci_affected_packages.py \
+               --base "$BASE_SHA" --head "$GITHUB_SHA" --check-package marty-zkp; then
+            cat "$RUNNER_TEMP/android-scope" >> "$GITHUB_OUTPUT"
+          fi
       - name: Fetch private Rust dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -455,9 +492,10 @@ jobs:
           cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance round_trip_age_over_18
           cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance prove_rejects_wrong_birth_date_witness
       - name: Fetch public target inputs for offline Android cross-link
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
+        if: vars.PRIVATE_FORKS_ENABLED != 'true' && steps.android-scope.outputs.required != 'false'
         run: cargo fetch --locked
       - name: Cross-link the real prover for all packaged Android ABIs
+        if: steps.android-scope.outputs.required != 'false'
         shell: bash
         run: |
           set -euo pipefail

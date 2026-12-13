@@ -41,7 +41,7 @@ class PreflightPolicyTests(unittest.TestCase):
         root_step = self.affected.split(
             "      - name: Test the workspace after root dependency changes\n", 1
         )[1].split("      - name: Test affected packages first\n", 1)[0]
-        self.assertIn("if: steps.affected.outputs.all == 'true'", root_step)
+        self.assertIn("if: matrix.check == 'workspace' && steps.affected.outputs.all == 'true'", root_step)
         for command in (
             "cargo test --locked --workspace --exclude marty-zkp --exclude marty-bindings --features test-fixtures",
             "cargo test --locked -p marty-bindings --no-default-features",
@@ -49,6 +49,27 @@ class PreflightPolicyTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertIn(command, root_step)
+
+    def test_affected_work_is_split_between_required_ordinary_members(self) -> None:
+        self.assertIn("    if: github.event_name == 'pull_request'\n", self.affected)
+        self.assertIn("        check: [workspace, security-and-benchmarks]\n", self.affected)
+        self.assertIn("      fail-fast: false\n", self.affected)
+        self.assertIn(
+            "SCCACHE_GHA_RW_MODE: ${{ matrix.check == 'workspace' &&",
+            self.affected,
+        )
+        self.assertIn(
+            "if: matrix.check == 'workspace' && steps.affected.outputs.has_packages == 'true'",
+            self.affected,
+        )
+        for name in ("Exercise private-key and session security boundaries", "Smoke marty-oid4vci benchmarks"):
+            with self.subTest(step=name):
+                step = self.affected.split(f"      - name: {name}\n", 1)[1]
+                self.assertTrue(step.startswith(
+                    "        if: >-\n"
+                    "          matrix.check == 'security-and-benchmarks' &&\n"
+                    "          (steps.affected.outputs.all == 'true' ||"
+                ))
 
     def test_ci_gate_requires_preflight_success(self) -> None:
         self.assertIn("      - preflight\n", self.gate)

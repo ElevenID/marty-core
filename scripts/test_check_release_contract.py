@@ -1296,10 +1296,11 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             kms.split("    strategy:\n", 1)[1].split("    env:\n", 1)[0],
             "      fail-fast: false\n"
             "      matrix:\n"
-            "        check: [graphs, live-signing]\n",
+            "        check: [oid4vci, public-key-graphs, live-signing]\n",
         )
         lane_conditions = {
-            "Enforce exact KMS role and public-key graphs": "matrix.check == 'graphs'",
+            "Verify OID4VCI role graphs and security boundaries": "matrix.check == 'oid4vci'",
+            "Enforce exact KMS role and public-key graphs": "matrix.check == 'public-key-graphs'",
             "Prove issuer signing with disposable non-exportable OpenBao keys":
                 "matrix.check == 'live-signing'",
         }
@@ -1312,6 +1313,13 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             if condition:
                 actual_conditions[name.strip().removeprefix("- name: ")] = condition.removeprefix("if: ")
         self.assertEqual(actual_conditions, lane_conditions)
+        oid4vci, = [step for step in steps if "Verify OID4VCI role graphs" in step]
+        public_keys, = [step for step in steps if "Enforce exact KMS role and public-key graphs" in step]
+        self.assertIn("--test sd_jwt_structural_boundaries", oid4vci)
+        self.assertIn("--test sd_jwt_multi_digest", oid4vci)
+        self.assertIn("--test sd_jwt_wallet_verified_presentation", oid4vci)
+        self.assertIn("cargo test --locked -p marty-emrtd-issuance", public_keys)
+        self.assertIn("kms_emrtd_tree=\"$(cargo tree", public_keys)
 
         self.assertEqual(
             lint.split("    strategy:\n", 1)[1].split("    env:\n", 1)[0],

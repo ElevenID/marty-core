@@ -117,16 +117,28 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
+    parser.add_argument("--check-package")
     args = parser.parse_args()
 
+    metadata = cargo_metadata()
     all_packages, packages = affected_packages(
-        git_changed_paths(args.base, args.head), cargo_metadata()
+        git_changed_paths(args.base, args.head), metadata
     )
+    if args.check_package:
+        members = set(metadata["workspace_members"])
+        if not any(
+            package["name"] == args.check_package and package["id"] in members
+            for package in metadata["packages"]
+        ):
+            parser.error(f"{args.check_package} is missing from the workspace")
     output = pathlib.Path(os.environ["GITHUB_OUTPUT"])
     with output.open("a", encoding="utf-8") as stream:
         stream.write(f"all={'true' if all_packages else 'false'}\n")
         stream.write(f"packages={' '.join(packages)}\n")
         stream.write(f"has_packages={'true' if packages else 'false'}\n")
+        if args.check_package:
+            required = all_packages or args.check_package in packages
+            stream.write(f"required={'true' if required else 'false'}\n")
     print("all workspace packages" if all_packages else " ".join(packages) or "no Rust packages")
     return 0
 
