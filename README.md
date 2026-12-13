@@ -27,23 +27,13 @@ qualification and standards conformance depend on the product, version and profi
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    marty-secure-storage                      │
-│              (Encrypted storage + keychain)                  │
-└──────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌──────────────────────────────────────────────────────────────┐
-│                    marty-verification                        │
-│       (IACA/CSCA trust chains, PKD clients, mDoc)           │
-└──────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌──────────────────────────────────────────────────────────────┐
-│                       marty-crypto                           │
-│    (X.509, ECDSA, EdDSA, RSA, AES, HKDF, certificate ops)   │
-└──────────────────────────────────────────────────────────────┘
+```mermaid
+graph TD
+    Verification["marty-verification<br/>Credential and trust-chain verification"]
+    Storage["marty-secure-storage<br/>Encrypted storage and platform keychains"]
+    Crypto["marty-crypto<br/>Shared cryptographic primitives"]
+    Verification --> Crypto
+    Storage --> Crypto
 ```
 
 ## Versioning
@@ -116,16 +106,17 @@ cargo watch -x check
 
 ### Testing
 
-All tests require the `test-fixtures` feature which provides NIST PKITS certificates:
+Enable `test-fixtures` for the fixture-backed suites, including the NIST PKITS
+certificate cases.
 
 ```bash
-# Run all tests (145 tests)
+# Run the workspace test suite with fixtures
 cargo test --workspace --features test-fixtures
 
 # Run specific test suite
 cargo test -p marty-verification --test chain_validation_tests --features test-fixtures
 cargo test -p marty-verification --test dtc_tests --features test-fixtures
-cargo test -p marty-verification --test open_badges_tests --features test-fixtures
+cargo test -p marty-verification --test open_badges_typed_api --features test-fixtures
 
 # Quick test (no fixtures)
 cargo test --workspace --lib
@@ -155,9 +146,9 @@ See [Makefile](./Makefile) for all available targets.
 
 ## Release Process
 
-Stable tags matching `vMAJOR.MINOR.PATCH` run the release workflow in
-`.github/workflows/release.yml`. The tag version must match the workspace
-version in `Cargo.toml`.
+Stable releases use [Prepare stable tag](./.github/workflows/prepare-stable-tag.yml)
+and the [release workflow](./.github/workflows/release.yml). The tag uses
+`vMAJOR.MINOR.PATCH` and matches the workspace version in `Cargo.toml`.
 
 ### Conventional Commits
 
@@ -174,39 +165,21 @@ update the versioned `CHANGELOG.md` in the release pull request.
 
 ### Creating a Stable Release
 
-**1. Bump and review the version**
-
-```bash
-# Use the helper script to update workspace version
-./scripts/bump-version.sh 0.2.0
-
-# Review and update CHANGELOGs with actual changes
-# Then commit
-git add -A
-git commit -m "chore: bump version to 0.2.0"
-git push
-```
-
-**2. Run the required CI checks and tag the reviewed commit**
-
-```bash
-# After the version change is merged to main:
-git tag v0.2.0 <reviewed-main-commit>
-git push origin v0.2.0
-```
-
-The workflow tests the tagged source, builds the release artifacts, optionally
-publishes registries when `ENABLE_PUBLIC_REGISTRY_PUBLISHING` is enabled, and
-then creates the GitHub Release. A failed release must be corrected with a new
-version; an existing tag must not be moved.
+1. Bump the workspace version with [the version helper](./scripts/bump-version.sh)
+   and update the changelog. Merge the version change through protected `main`.
+2. Run the **Prepare stable tag** workflow on `main` with the unused release tag
+   and the exact protected commit SHA. It verifies the required evidence, creates
+   the annotated tag and dispatches the release workflow for that tag.
+3. Verify the published checksums, signatures and provenance in the release
+   assets. For corrections after a failed release, prepare a new version.
 
 ### Artifacts
 
 The current GitHub release job produces:
 
 - a **workspace source archive** and Cargo metadata;
-- **Python wheels and source distributions** for marty-bindings,
-  marty-verification, marty-biometrics, and marty-iso18013;
+- **Python wheels** for marty-bindings, marty-verification, marty-biometrics and
+  marty-iso18013, with source distributions when the build uses public forks;
 - a source **SPDX SBOM**, SHA-256 checksums, Sigstore bundles, and GitHub build
   provenance; and
 - generated GitHub release notes.

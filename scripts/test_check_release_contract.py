@@ -383,7 +383,7 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        before, platform = workflow.split("  platform-tests:\n", 1)
+        before, security = workflow.split("  security:\n", 1)
         step = "        run: bash scripts/run_zkp_android_crosslink.sh\n"
         for change in (
             "",
@@ -392,10 +392,10 @@ class NativeBuildCacheContractTests(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 candidate = (
-                    before + "  platform-tests:\n" + platform.replace(step, change, 1)
+                    before + "  security:\n" + security.replace(step, change, 1)
                 )
                 self.assertTrue(any(
-                    "required Platform Tests must enforce" in error
+                    "required Rust and Python Security must enforce" in error
                     for error in check_release_contract.check_zkp_native_security_tests(candidate)
                 ))
 

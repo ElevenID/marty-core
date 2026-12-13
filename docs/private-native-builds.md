@@ -46,7 +46,7 @@ subject to GitHub accepting the required checks, reviews, and queue admission.
 
 Merge-group runs must match GitHub's generated queue ref, exact group SHA, and
 default-branch base. They run the Linux AMD64 server qualification on Ubuntu
-24.04. The exact-main CI dispatch required before a stable tag and the
+26.04 LTS. The exact-main CI dispatch required before a stable tag and the
 `reviewed/**` push runs exercise the full native matrix. The required reviews
 and queue admission policy remain in force. Scheduled and repository-dispatch
 runs use the default branch. Unsupported event types, including
