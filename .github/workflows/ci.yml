@@ -798,6 +798,19 @@ jobs:
           cargo check --locked -p marty-oid4vci --no-default-features --features issuer
           cargo check --locked -p marty-oid4vci --no-default-features --features verifier
 
+      - name: Build the full Verification client stack
+        if: matrix.shard == 'verification'
+        env:
+          USE_ZK_MOCK: "1"
+        run: |
+          cargo build --locked -p marty-verification --no-default-features --features full
+      - name: Check the secure-storage SQLCipher backend
+        if: matrix.shard == 'crates'
+        env:
+          USE_ZK_MOCK: "1"
+        run: |
+          cargo check --locked -p marty-secure-storage --features sqlcipher
+
   feature-combinations:
     name: Feature Combinations
     if: github.event_name != 'pull_request'

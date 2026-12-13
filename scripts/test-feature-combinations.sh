@@ -143,7 +143,7 @@ run_check_in_ci \
     "marty-verification: default features" \
     cargo build -p marty-verification
 
-run_check \
+run_check_in_ci \
     "marty-verification: full client stack" \
     cargo build -p marty-verification --no-default-features --features full
 
@@ -156,7 +156,7 @@ run_check \
 # =============================================================================
 info "── marty-secure-storage ──"
 
-run_check \
+run_check_in_ci \
     "marty-secure-storage: sqlcipher backend" \
     cargo check -p marty-secure-storage --features sqlcipher
 
