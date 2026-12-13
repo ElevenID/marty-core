@@ -855,8 +855,8 @@ def check_zkp_native_security_tests(workflow_text: str | None = None) -> list[st
             ".github/workflows/ci.yml: zkp-native-security must unconditionally enforce "
             "native regression test failures"
         )
-    # Protected jobs move the cross-link to the required Platform Tests runner.
-    # Require the whole step block so a skip condition or tolerated failure fails preflight.
+    # Protected jobs run the cross-link on the required security runner.
+    # Exact trailing steps preserve the link as a mandatory check after the audits.
     approved_android_steps = """      - name: Install native cryptography dependencies for Android
         run: sudo apt-get update && sudo apt-get install --yes binutils cmake libbenchmark-dev libgtest-dev libssl-dev libzstd-dev zlib1g-dev
       - name: Fetch public target inputs for offline Android cross-link
@@ -866,28 +866,24 @@ def check_zkp_native_security_tests(workflow_text: str | None = None) -> list[st
         shell: bash
         run: bash scripts/run_zkp_android_crosslink.sh
 """
-    platform_block = re.search(
-        r"^  platform-tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
+    security_block = re.search(
+        r"^  security:\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
         contents.replace("\r\n", "\n"),
         re.MULTILINE | re.DOTALL,
     )
-    platform_header = """    name: Platform Tests (ubuntu-26.04)
+    security_header = """    name: Rust and Python Security
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     steps:
 """
     if (
-        platform_block is None
-        or not platform_block[1].startswith(platform_header)
-        or not re.search(
-            rf"{re.escape(approved_android_steps)}(?=^      - )",
-            platform_block[1], re.MULTILINE,
-        )
-        or "continue-on-error:" in platform_block[1]
+        security_block is None
+        or not security_block[1].startswith(security_header)
+        or not security_block[1].rstrip().endswith(approved_android_steps.rstrip())
     ):
         errors.append(
-            ".github/workflows/ci.yml: required Platform Tests must enforce the "
-            "protected Android prover cross-link"
+            ".github/workflows/ci.yml: required Rust and Python Security must enforce "
+            "the protected Android prover cross-link"
         )
     required_gate_fragments = (
         "      - zkp-native-security\n",
