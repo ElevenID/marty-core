@@ -304,6 +304,17 @@ pub fn validate_crl_for_certificate_at(
     issuer_der: &[u8],
     now: u64,
 ) -> CryptoResult<ValidatedCrlStatus> {
+    validate_crl_for_certificate_at_with_skew(crl_der, cert_der, issuer_der, now, 300)
+}
+
+/// Apply a caller-selected, bounded clock tolerance to authenticated CRL evidence.
+pub fn validate_crl_for_certificate_at_with_skew(
+    crl_der: &[u8],
+    cert_der: &[u8],
+    issuer_der: &[u8],
+    now: u64,
+    clock_skew_seconds: u64,
+) -> CryptoResult<ValidatedCrlStatus> {
     let crl = CertificateList::from_der(crl_der)
         .map_err(|e| CryptoError::crl(format!("failed to parse CRL: {e}")))?;
     let cert = Certificate::from_der(cert_der)
@@ -320,7 +331,7 @@ pub fn validate_crl_for_certificate_at(
             "certificate signature does not validate under supplied issuer",
         ));
     }
-    authenticate_crl_at(&crl, &issuer, now)?;
+    authenticate_crl_at_with_skew(&crl, &issuer, now, clock_skew_seconds)?;
 
     let revoked_entry = crl
         .tbs_cert_list
@@ -357,7 +368,18 @@ fn authenticate_crl(crl: &CertificateList, issuer: &Certificate) -> CryptoResult
 }
 
 fn authenticate_crl_at(crl: &CertificateList, issuer: &Certificate, now: u64) -> CryptoResult<()> {
-    const CLOCK_SKEW_SECS: u64 = 5 * 60;
+    authenticate_crl_at_with_skew(crl, issuer, now, 300)
+}
+
+fn authenticate_crl_at_with_skew(
+    crl: &CertificateList,
+    issuer: &Certificate,
+    now: u64,
+    clock_skew_seconds: u64,
+) -> CryptoResult<()> {
+    if clock_skew_seconds > 3600 {
+        return Err(CryptoError::crl("clock skew exceeds the supported bound"));
+    }
     const MAX_AGE_WITHOUT_NEXT_UPDATE_SECS: u64 = 24 * 60 * 60;
 
     if crl.tbs_cert_list.issuer != issuer.tbs_certificate.subject {
@@ -421,7 +443,7 @@ fn authenticate_crl_at(crl: &CertificateList, issuer: &Certificate, now: u64) ->
     validate_crl_freshness_at(
         &crl.tbs_cert_list.this_update,
         crl.tbs_cert_list.next_update.as_ref(),
-        CLOCK_SKEW_SECS,
+        clock_skew_seconds,
         MAX_AGE_WITHOUT_NEXT_UPDATE_SECS,
         now,
     )
