@@ -8,6 +8,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from check_release_contract import PRIVATE_DEPENDABOT_NATIVE_SKIP
+
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 TRUST_LIST_TEST = "cargo test --locked -p marty-verification --features aamva-client,eudi-client --lib"
@@ -70,7 +72,6 @@ class PreflightPolicyTests(unittest.TestCase):
                 self.assertIn(command, root_step)
 
     def test_affected_work_is_split_between_required_ordinary_members(self) -> None:
-        self.assertIn("    if: github.event_name == 'pull_request'\n", self.affected)
         self.assertIn("        check: [workspace, security-and-benchmarks]\n", self.affected)
         self.assertIn("      fail-fast: false\n", self.affected)
         self.assertIn(
@@ -89,6 +90,38 @@ class PreflightPolicyTests(unittest.TestCase):
                     "          matrix.check == 'security-and-benchmarks' &&\n"
                     "          (steps.affected.outputs.all == 'true' ||"
                 ))
+
+    def test_private_dependabot_prs_skip_only_native_workers(self) -> None:
+        native_jobs = {
+            "kms-role-graphs": "KMS_ROLE_GRAPHS",
+            "rust-lint-compat": "RUST_LINT_COMPAT",
+            "zkp-native-security": "ZKP_NATIVE_SECURITY",
+            "oid4vci-wasm-security": "OID4VCI_WASM_SECURITY",
+            "crypto-wasm-security": "CRYPTO_WASM_SECURITY",
+        }
+        for name, result in native_jobs.items():
+            with self.subTest(job=name):
+                block = re.split(
+                    r"^  [a-z0-9-]+:\n",
+                    self.workflow.split(f"  {name}:\n", 1)[1],
+                    maxsplit=1,
+                    flags=re.MULTILINE,
+                )[0]
+                self.assertIn(PRIVATE_DEPENDABOT_NATIVE_SKIP, block)
+                self.assertIn("private-forks.py check", block)
+                self.assertIn(f'test "${result}" = success', self.gate)
+        self.assertIn(
+            "    if: >-\n"
+            "      github.event_name == 'pull_request' &&\n"
+            "      (vars.PRIVATE_FORKS_ENABLED != 'true' ||\n"
+            "       github.event.pull_request.user.login != 'dependabot[bot]')\n",
+            self.affected,
+        )
+        self.assertIn('test "$AFFECTED_TESTS" = success', self.gate)
+        preflight = self.workflow.split("  preflight:\n", 1)[1].split("  kms-role-graphs:\n", 1)[0]
+        self.assertNotRegex(preflight, r"(?m)^    if:")
+        self.assertIn("Verify Python versions and release-asset retention", preflight)
+        self.assertIn("private-forks.py check", preflight)
 
     def test_ci_gate_requires_preflight_success(self) -> None:
         self.assertIn("      - preflight\n", self.gate)

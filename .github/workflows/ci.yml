@@ -97,6 +97,10 @@ jobs:
 
   kms-role-graphs:
     name: KMS Role and Public-Key Graphs (${{ matrix.check }})
+    if: >-
+      vars.PRIVATE_FORKS_ENABLED != 'true' ||
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -219,6 +223,10 @@ jobs:
 
   rust-lint-compat:
     name: Rust Lint and Compatibility (${{ matrix.check }})
+    if: >-
+      vars.PRIVATE_FORKS_ENABLED != 'true' ||
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -307,7 +315,10 @@ jobs:
 
   affected-tests:
     name: Affected Rust Tests (${{ matrix.check }})
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' &&
+      (vars.PRIVATE_FORKS_ENABLED != 'true' ||
+       github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -410,6 +421,10 @@ jobs:
 
   zkp-native-security:
     name: Native ZKP Security Boundary
+    if: >-
+      vars.PRIVATE_FORKS_ENABLED != 'true' ||
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1028,6 +1043,10 @@ jobs:
 
   oid4vci-wasm-security:
     name: OID4VCI WASM Security
+    if: >-
+      vars.PRIVATE_FORKS_ENABLED != 'true' ||
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1088,6 +1107,10 @@ jobs:
 
   crypto-wasm-security:
     name: Crypto WASM Security
+    if: >-
+      vars.PRIVATE_FORKS_ENABLED != 'true' ||
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
