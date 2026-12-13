@@ -1299,7 +1299,11 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             "kms_didcomm_public_tree",
         ):
             self.assertEqual(workflow.count(f'{role}="$(cargo tree'), 1)
-        self.assertIn("        run: bash scripts/test_remote_issuer_live_kms.sh", kms)
+        self.assertIn("          MARTY_LIVE_KMS_SUITE: ${{ matrix.check }}", kms)
+        self.assertIn(
+            '        run: bash scripts/test_remote_issuer_live_kms.sh "$MARTY_LIVE_KMS_SUITE"',
+            kms,
+        )
         self.assertIn("        run: cargo test --locked -p marty-oid4vci --benches --no-run", workflow)
         self.assertNotIn("cargo test --locked -p marty-oid4vci --bench ", workflow)
         for job in (kms, lint):
@@ -1316,13 +1320,13 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             kms.split("    strategy:\n", 1)[1].split("    env:\n", 1)[0],
             "      fail-fast: false\n"
             "      matrix:\n"
-            "        check: [oid4vci, public-key-graphs, live-signing]\n",
+            "        check: [oid4vci, public-key-graphs, live-signing, live-verification]\n",
         )
         lane_conditions = {
             "Verify OID4VCI role graphs and security boundaries": "matrix.check == 'oid4vci'",
             "Enforce exact KMS role and public-key graphs": "matrix.check == 'public-key-graphs'",
-            "Prove issuer signing with disposable non-exportable OpenBao keys":
-                "matrix.check == 'live-signing'",
+            "Prove signing and verification with disposable non-exportable OpenBao keys":
+                "matrix.check == 'live-signing' || matrix.check == 'live-verification'",
         }
         actual_conditions = {}
         for step in steps:

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+suite="${1:-all}"
+case "$suite" in
+  all|live-signing|live-verification) ;;
+  *) echo "Unknown live KMS suite: $suite" >&2; exit 2 ;;
+esac
+
 if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
   # Windows Docker must receive container paths verbatim, not MSYS host paths.
   docker() { MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 command docker "$@"; }
@@ -220,99 +226,107 @@ if [[ -n "${MARTY_TEST_BENCH_RUN:-}" ]]; then
     --no-default-features --features "$features"
   exit 0
 fi
-"$cargo" test --locked -p marty-oid4vci --test benchmark_support \
-  --no-default-features --features "$features" -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  signing_batch::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  formats::vds_nc::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  verification::vds_nc::tests -- --ignored
-"$cargo" test --locked -p marty-x509-verification --lib -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  verification::mdl::tests -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  mdoc::authentication::tests::direct_pin_requires_a_valid_mdoc_document_signer_profile -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  asn1::master_list::tests::strict_master_list_round_trip_and_signature_binding -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  jwk::jws::tests -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  vcdm::tests -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  open_badges::status::tests -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  oid4vp::tests -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  trust_sync::tests -- --ignored
-"$cargo" test --locked -p marty-verification --lib \
-  dtc_behavior_tests -- --ignored
-"$cargo" test --locked -p marty-verification --test mdl_conformance -- --ignored
-"$cargo" test --locked -p marty-verification --no-default-features \
-  --features kms-only,mdoc-status-verification --lib mdoc::status_token::tests -- --include-ignored
-"$cargo" test --locked -p marty-verification --test chain_validation_tests -- --ignored
-if [[ "$(uname -s)" == "Linux" && "$cargo" != *.exe ]]; then
-  "$cargo" test --locked -p marty-verification --test cross_validation \
-    --features cross-validation -- --include-ignored
+if [[ "$suite" != live-verification ]]; then
+  "$cargo" test --locked -p marty-oid4vci --test benchmark_support \
+    --no-default-features --features "$features" -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    signing_batch::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    formats::vds_nc::tests \
+    -- --ignored
 fi
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  formats::mdoc::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  jose::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  wallet_jwt_vc::tests \
-  -- --include-ignored
-"$cargo" test --locked -p marty-test-wallet --lib holder_probe -- --include-ignored
-"$cargo" test --locked -p marty-test-wallet --test holder_signing_binaries -- --include-ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  oidc::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  siop::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  wallet::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  signer::remote_signature_tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  proof::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  wallet_request_auth::tests -- --include-ignored
-"$cargo" test --locked -p marty-oid4vci --lib \
-  --no-default-features --features "$features" \
-  lti::tests \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --test remote_issuer_live_kms \
-  --no-default-features --features "$features" \
-  -- --ignored
-"$cargo" test --locked -p marty-oid4vci --test oid4vp_conformance \
-  --no-default-features --features "$features" \
-  -- --ignored --skip siop_v2
-"$cargo" test --locked -p marty-bindings --no-default-features --features kms-only --lib \
-  vds_nc_profile_binding_signs_and_verifies_in_rust -- --ignored
-"$cargo" test --locked -p marty-bindings --no-default-features --features kms-only --lib \
-  remote_mdoc_batch_handle_uses_existing_single_use_sign_and_assemble_route -- --ignored
-"$cargo" test --locked -p marty-bindings --no-default-features --features kms-only --lib \
-  remote_credential::tests -- --ignored
-"$cargo" test --locked -p marty-emrtd-issuance --test remote_sod -- --ignored
+if [[ "$suite" != live-signing ]]; then
+  "$cargo" test --locked -p marty-verification --lib \
+    verification::vds_nc::tests -- --ignored
+  "$cargo" test --locked -p marty-x509-verification --lib -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    verification::mdl::tests -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    mdoc::authentication::tests::direct_pin_requires_a_valid_mdoc_document_signer_profile -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    asn1::master_list::tests::strict_master_list_round_trip_and_signature_binding -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    jwk::jws::tests -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    vcdm::tests -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    open_badges::status::tests -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    oid4vp::tests -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    trust_sync::tests -- --ignored
+  "$cargo" test --locked -p marty-verification --lib \
+    dtc_behavior_tests -- --ignored
+  "$cargo" test --locked -p marty-verification --test mdl_conformance -- --ignored
+  "$cargo" test --locked -p marty-verification --no-default-features \
+    --features kms-only,mdoc-status-verification --lib mdoc::status_token::tests -- --include-ignored
+  "$cargo" test --locked -p marty-verification --test chain_validation_tests -- --ignored
+  if [[ "$(uname -s)" == "Linux" && "$cargo" != *.exe ]]; then
+    "$cargo" test --locked -p marty-verification --test cross_validation \
+      --features cross-validation -- --include-ignored
+  fi
+fi
+if [[ "$suite" != live-verification ]]; then
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    formats::mdoc::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    jose::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    wallet_jwt_vc::tests \
+    -- --include-ignored
+  "$cargo" test --locked -p marty-test-wallet --lib holder_probe -- --include-ignored
+  "$cargo" test --locked -p marty-test-wallet --test holder_signing_binaries -- --include-ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    oidc::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    siop::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    wallet::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    signer::remote_signature_tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    proof::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    wallet_request_auth::tests -- --include-ignored
+  "$cargo" test --locked -p marty-oid4vci --lib \
+    --no-default-features --features "$features" \
+    lti::tests \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --test remote_issuer_live_kms \
+    --no-default-features --features "$features" \
+    -- --ignored
+  "$cargo" test --locked -p marty-oid4vci --test oid4vp_conformance \
+    --no-default-features --features "$features" \
+    -- --ignored --skip siop_v2
+  "$cargo" test --locked -p marty-bindings --no-default-features --features kms-only --lib \
+    vds_nc_profile_binding_signs_and_verifies_in_rust -- --ignored
+  "$cargo" test --locked -p marty-bindings --no-default-features --features kms-only --lib \
+    remote_mdoc_batch_handle_uses_existing_single_use_sign_and_assemble_route -- --ignored
+  "$cargo" test --locked -p marty-bindings --no-default-features --features kms-only --lib \
+    remote_credential::tests -- --ignored
+fi
+if [[ "$suite" != live-signing ]]; then
+  "$cargo" test --locked -p marty-emrtd-issuance --test remote_sod -- --ignored
+fi
 if [[ "${MARTY_TEST_BENCH_AFTER_LIVE:-0}" == '1' ]]; then
   run_bench_smoke
 fi

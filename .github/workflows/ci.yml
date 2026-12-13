@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [oid4vci, public-key-graphs, live-signing]
+        check: [oid4vci, public-key-graphs, live-signing, live-verification]
     env:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
@@ -203,10 +203,12 @@ jobs:
             printf '%s\n' "$kms_emrtd_tree"
             exit 1
           fi
-      - name: Prove issuer signing with disposable non-exportable OpenBao keys
-        if: matrix.check == 'live-signing'
+      - name: Prove signing and verification with disposable non-exportable OpenBao keys
+        if: matrix.check == 'live-signing' || matrix.check == 'live-verification'
         shell: bash
-        run: bash scripts/test_remote_issuer_live_kms.sh
+        env:
+          MARTY_LIVE_KMS_SUITE: ${{ matrix.check }}
+        run: bash scripts/test_remote_issuer_live_kms.sh "$MARTY_LIVE_KMS_SUITE"
 
   rust-lint-compat:
     name: Rust Lint and Compatibility (${{ matrix.check }})
