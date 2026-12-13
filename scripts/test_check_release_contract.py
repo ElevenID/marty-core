@@ -1222,14 +1222,15 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             1,
         )
         self.assertEqual(
-            [line.strip() for line in kms.splitlines() if line.strip().startswith("cargo ")],
+            [
+                line.strip()
+                for line in kms.replace(" \\\n            ", " ").splitlines()
+                if line.strip().startswith("cargo ")
+            ],
             [
                 "cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc",
-                "cargo test --locked -p marty-oid4vci --test sd_jwt_structural_boundaries --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc",
-                "cargo test --locked -p marty-oid4vci --test sd_jwt_managed_claim_boundaries --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc",
-                "cargo test --locked -p marty-oid4vci --test sd_jwt_vc_conformance --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc",
-                "cargo test --locked -p marty-oid4vci --test remote_jwt_vc_boundary --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc",
-                "cargo test --locked -p marty-oid4vci --test signing_payload_semantics --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc",
+                "cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc --test sd_jwt_structural_boundaries --test sd_jwt_managed_claim_boundaries --test sd_jwt_vc_conformance",
+                "cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc --test remote_jwt_vc_boundary --test signing_payload_semantics",
                 "cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,verifier,jwt_vc_json,sd_jwt",
                 "cargo test --locked -p marty-oid4vci --test sd_jwt_verifier_policy --no-default-features --features kms-only,verifier,sd_jwt",
                 "cargo test --locked -p marty-oid4vci --test sd_jwt_multi_digest --no-default-features --features kms-only,verifier,sd_jwt,serde_json/arbitrary_precision,serde_json/raw_value",
@@ -1268,7 +1269,16 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         ):
             self.assertEqual(workflow.count(f"      - name: {step}"), 1)
             self.assertIn(f"      - name: {step}", lint)
-        self.assertIn('          MARTY_TEST_BENCH_AFTER_LIVE: "1"', kms)
+        self.assertNotIn("MARTY_TEST_BENCH_AFTER_LIVE", kms)
+        self.assertNotIn("MARTY_TEST_BENCH_MATRIX", kms)
+        for role in (
+            "kms_ecdsa_verification_tree",
+            "kms_issuer_tree",
+            "kms_csca_tree",
+            "kms_public_tree",
+            "kms_didcomm_public_tree",
+        ):
+            self.assertEqual(workflow.count(f'{role}="$(cargo tree'), 1)
         self.assertIn("        run: bash scripts/test_remote_issuer_live_kms.sh", kms)
         self.assertIn("        run: cargo test --locked -p marty-oid4vci --benches --no-run", workflow)
         self.assertNotIn("cargo test --locked -p marty-oid4vci --bench ", workflow)

@@ -55,7 +55,8 @@ class PrivateForkWorkflowTests(unittest.TestCase):
             with self.subTest(job=name):
                 job = ci[name]
                 self.assertIn("if: github.event_name != 'pull_request'", job)
-                self.assertIn("os: [ubuntu-26.04]", job)
+                self.assertIn("runs-on: ubuntu-26.04", job)
+                self.assertNotIn("matrix:", job)
                 self.assertIn(f"- {name}\n", ci["ci-gate"])
         policy = json.loads((ROOT / ".github/stable-tag-policy.json").read_text())
         self.assertIn(

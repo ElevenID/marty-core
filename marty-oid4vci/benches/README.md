@@ -1,5 +1,16 @@
 # mdoc issuance preparation benchmark
 
+The required Linux CI runs the live issuer and OpenBao integration tests.
+Run the benchmark fixtures separately when changing the benchmark harness:
+
+```sh
+MARTY_TEST_BENCH_SMOKE=1 MARTY_TEST_BENCH_MATRIX=1 bash scripts/test_remote_issuer_live_kms.sh
+```
+
+This command runs Criterion's test mode and uses a disposable OpenBao
+instance. Run it from the repository root with Rust, Docker, and Python
+available.
+
 ## SD-JWT remote preparation benchmark
 
 `sd_jwt_issuance` compares sequential remote preparation with a single
