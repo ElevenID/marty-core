@@ -1016,8 +1016,20 @@ fn verify_dtc_at(
     })?;
     let status_now = DateTime::<Utc>::from_timestamp(now.unix_timestamp(), now.nanosecond())
         .ok_or_else(|| VerificationError::dtc_invalid("DTC evaluation time is out of range"))?;
-    let value: Value = marty_crypto::strict_json::parse_unique_json(input.as_bytes())
-        .map_err(|e| VerificationError::dtc_invalid(format!("Invalid DTC payload: {}", e)))?;
+    if input.len() > 2 * 1024 * 1024 {
+        return Err(VerificationError::dtc_invalid(
+            "DTC payload exceeds supported bounds",
+        ));
+    }
+    let value: Value = if certificate_policy.is_some() {
+        marty_crypto::strict_json::parse_unique_json(input.as_bytes()).map_err(|error| {
+            VerificationError::dtc_invalid(format!("Invalid DTC payload: {error}"))
+        })?
+    } else {
+        serde_json::from_str(input).map_err(|error| {
+            VerificationError::dtc_invalid(format!("Invalid DTC payload: {error}"))
+        })?
+    };
     let record: DtcRecord = serde_json::from_value(value.clone())
         .map_err(|e| VerificationError::dtc_invalid(format!("Invalid DTC payload: {}", e)))?;
     let norm = normalize_record(record.clone());
@@ -1132,89 +1144,106 @@ fn verify_dtc_at(
     }
 
     if let Some(policy) = certificate_policy {
-        let temporal = validate_governed_dtc_time(&record, policy, now);
+        let parse = |value: &str| -> Result<Option<time::OffsetDateTime>, String> {
+            if value.is_empty() {
+                return Ok(None);
+            }
+            parse_iso_to_epoch(value)
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok())
+                .map(Some)
+                .ok_or_else(|| "DTC authenticated timestamp is invalid".into())
+        };
+        let temporal = (|| {
+            policy.validate_credential_issued_at(parse(&record.creation_date)?, now)?;
+            let expiry = if record.dtc_valid_until.is_empty() {
+                &record.expiry_date
+            } else {
+                &record.dtc_valid_until
+            };
+            policy.validate_credential_window(parse(&record.dtc_valid_from)?, parse(expiry)?, now)
+        })();
         if let Err(error) = temporal {
             is_valid = false;
             record_check(
                 &mut checks,
                 &mut errors,
                 &mut error_codes_out,
-                "GovernedTemporalValidation",
+                "GovernedTemporalPolicy",
                 false,
                 Some(error),
                 Some(error_codes::DTC_INVALID),
             );
         }
     }
+    let clock_skew = certificate_policy.map_or(0, |policy| {
+        u64::from(policy.validation_policy().max_clock_skew_seconds)
+    });
 
-    // Compatibility callers retain their existing time interpretation. The
-    // governed path above uses the profile's required claims and clock skew.
-    if certificate_policy.is_none() {
-        // Temporal validation: check dtc_valid_from, dtc_valid_until, and expiry_date
-        // Check not-yet-valid (dtc_valid_from)
-        if !record.dtc_valid_from.is_empty() {
-            if let Some(valid_from) = parse_iso_to_epoch(&record.dtc_valid_from) {
-                if now_epoch < valid_from {
-                    is_valid = false;
-                    record_check(
-                        &mut checks,
-                        &mut errors,
-                        &mut error_codes_out,
-                        "TemporalValidation",
-                        false,
-                        Some(format!(
-                            "DTC not yet valid (valid_from: {})",
-                            record.dtc_valid_from
-                        )),
-                        Some(error_codes::DTC_NOT_YET_VALID),
-                    );
-                } else {
-                    record_check(
-                        &mut checks,
-                        &mut errors,
-                        &mut error_codes_out,
-                        "TemporalValidation_NotBefore",
-                        true,
-                        None,
-                        None,
-                    );
-                }
+    // Temporal validation: check dtc_valid_from, dtc_valid_until, and expiry_date
+    // Check not-yet-valid (dtc_valid_from)
+    if !record.dtc_valid_from.is_empty() {
+        if let Some(valid_from) = parse_iso_to_epoch(&record.dtc_valid_from) {
+            if now_epoch.saturating_add(clock_skew) < valid_from {
+                is_valid = false;
+                record_check(
+                    &mut checks,
+                    &mut errors,
+                    &mut error_codes_out,
+                    "TemporalValidation",
+                    false,
+                    Some(format!(
+                        "DTC not yet valid (valid_from: {})",
+                        record.dtc_valid_from
+                    )),
+                    Some(error_codes::DTC_NOT_YET_VALID),
+                );
+            } else {
+                record_check(
+                    &mut checks,
+                    &mut errors,
+                    &mut error_codes_out,
+                    "TemporalValidation_NotBefore",
+                    true,
+                    None,
+                    None,
+                );
             }
         }
+    }
 
-        // Check expired (dtc_valid_until or expiry_date)
-        let expiry_to_check = if !record.dtc_valid_until.is_empty() {
-            Some(&record.dtc_valid_until)
-        } else if !record.expiry_date.is_empty() {
-            Some(&record.expiry_date)
-        } else {
-            None
-        };
+    // Check expired (dtc_valid_until or expiry_date)
+    let expiry_to_check = if !record.dtc_valid_until.is_empty() {
+        Some(&record.dtc_valid_until)
+    } else if !record.expiry_date.is_empty() {
+        Some(&record.expiry_date)
+    } else {
+        None
+    };
 
-        if let Some(expiry_str) = expiry_to_check {
-            if let Some(expiry_epoch) = parse_iso_to_epoch(expiry_str) {
-                if now_epoch > expiry_epoch {
-                    is_valid = false;
-                    record_check(
-                        &mut checks,
-                        &mut errors,
-                        &mut error_codes_out,
-                        "TemporalValidation",
-                        false,
-                        Some(format!("DTC has expired (expiry: {})", expiry_str)),
-                        Some(error_codes::DTC_EXPIRED),
-                    );
-                } else {
-                    record_check(
-                        &mut checks,
-                        &mut errors,
-                        &mut error_codes_out,
-                        "TemporalValidation_Expiry",
-                        true,
-                        None,
-                        None,
-                    );
-                }
+    if let Some(expiry_str) = expiry_to_check {
+        if let Some(expiry_epoch) = parse_iso_to_epoch(expiry_str) {
+            if now_epoch.saturating_sub(clock_skew) > expiry_epoch {
+                is_valid = false;
+                record_check(
+                    &mut checks,
+                    &mut errors,
+                    &mut error_codes_out,
+                    "TemporalValidation",
+                    false,
+                    Some(format!("DTC has expired (expiry: {})", expiry_str)),
+                    Some(error_codes::DTC_EXPIRED),
+                );
+            } else {
+                record_check(
+                    &mut checks,
+                    &mut errors,
+                    &mut error_codes_out,
+                    "TemporalValidation_Expiry",
+                    true,
+                    None,
+                    None,
+                );
             }
         }
     }
@@ -1289,7 +1318,7 @@ fn verify_dtc_at(
         }
     }
 
-    if certificate_policy.is_some_and(ResolvedCertificatePolicy::credential_status_hard_fail)
+    if certificate_policy.is_some_and(|policy| policy.credential_status_hard_fail())
         && revocation_status != DtcRevocationStatus::Good
     {
         is_valid = false;
@@ -1297,9 +1326,9 @@ fn verify_dtc_at(
             &mut checks,
             &mut errors,
             &mut error_codes_out,
-            "GovernedRevocationPolicy",
+            "GovernedStatusPolicy",
             false,
-            Some("Trust Profile requires authenticated current DTC status".into()),
+            Some("Selected TrustProfile requires authenticated current DTC status".into()),
             Some(error_codes::DTC_REVOCATION_STATUS_UNAVAILABLE),
         );
     }
@@ -1574,7 +1603,7 @@ fn verify_dtc_at(
         "error_codes": error_codes_out,
         "dtc_data": record,
         "error_message": error_message,
-        "certificate_policy": certificate_policy.map(ResolvedCertificatePolicy::provenance),
+        "certificate_policy": certificate_policy.filter(|_| is_valid).map(ResolvedCertificatePolicy::provenance),
     });
 
     serde_json::to_string(&resp).map_err(|e| {
@@ -1583,50 +1612,6 @@ fn verify_dtc_at(
             e
         ))
     })
-}
-
-fn validate_governed_dtc_time(
-    record: &DtcRecord,
-    policy: &ResolvedCertificatePolicy,
-    now: time::OffsetDateTime,
-) -> Result<(), String> {
-    let parse = |value: &str, field: &str| -> Result<Option<time::OffsetDateTime>, String> {
-        if value.is_empty() {
-            return Ok(None);
-        }
-        let parsed = DateTime::parse_from_rfc3339(value)
-            .map(|value| value.timestamp())
-            .ok()
-            .or_else(|| {
-                chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                    .ok()
-                    .and_then(|date| date.and_hms_opt(0, 0, 0))
-                    .map(|date| date.and_utc().timestamp())
-            })
-            .or_else(|| {
-                value
-                    .strip_suffix('Z')
-                    .filter(|digits| {
-                        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-                    })
-                    .and_then(|digits| digits.parse::<i64>().ok())
-            });
-        let timestamp = parsed
-            .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
-            .ok_or_else(|| format!("Invalid authenticated DTC {field}"))?;
-        Ok(Some(timestamp))
-    };
-    let not_before = parse(&record.dtc_valid_from, "dtc_valid_from")?;
-    let dtc_expiry = parse(&record.dtc_valid_until, "dtc_valid_until")?;
-    let document_expiry = parse(&record.expiry_date, "expiry_date")?;
-    let expiry = match (dtc_expiry, document_expiry) {
-        (Some(left), Some(right)) => Some(left.min(right)),
-        (left, right) => left.or(right),
-    };
-    policy.validate_credential_validity_at(not_before, expiry, now)?;
-    // creation_date is the signed DTC issuance claim. A passport's issue_date
-    // cannot substitute for the issuance time of this digital credential.
-    policy.validate_credential_issued_at(parse(&record.creation_date, "creation_date")?, now)
 }
 
 enum CurrentStatusValidation<'a> {
