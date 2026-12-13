@@ -492,20 +492,12 @@ jobs:
           cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance round_trip_age_over_18
           cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance prove_rejects_wrong_birth_date_witness
       - name: Fetch public target inputs for offline Android cross-link
-        if: vars.PRIVATE_FORKS_ENABLED != 'true' && steps.android-scope.outputs.required != 'false'
+        if: github.event_name == 'pull_request' && vars.PRIVATE_FORKS_ENABLED != 'true' && steps.android-scope.outputs.required != 'false'
         run: cargo fetch --locked
       - name: Cross-link the real prover for all packaged Android ABIs
-        if: steps.android-scope.outputs.required != 'false'
+        if: github.event_name == 'pull_request' && steps.android-scope.outputs.required != 'false'
         shell: bash
-        run: |
-          set -euo pipefail
-          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK unavailable}}"
-          ndk_root="$sdk_root/ndk/28.2.13676358"
-          if [[ ! -f "$ndk_root/source.properties" ]]; then
-            "$sdk_root/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
-          fi
-          rustup target add --toolchain 1.97.1 armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
-          python3 scripts/check_zkp_android_crosslink.py --ndk-root "$ndk_root"
+        run: bash scripts/run_zkp_android_crosslink.sh
       - name: Reject mock cryptography in release builds
         shell: bash
         run: |
@@ -556,6 +548,14 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.16.0
+      - name: Install native cryptography dependencies for Android
+        run: sudo apt-get update && sudo apt-get install --yes binutils cmake libbenchmark-dev libgtest-dev libssl-dev libzstd-dev zlib1g-dev
+      - name: Fetch public target inputs for offline Android cross-link
+        if: vars.PRIVATE_FORKS_ENABLED != 'true'
+        run: cargo fetch --locked
+      - name: Cross-link the real prover for all packaged Android ABIs
+        shell: bash
+        run: bash scripts/run_zkp_android_crosslink.sh
       - name: Install cargo-nextest
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
         with:

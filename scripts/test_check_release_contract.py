@@ -379,6 +379,26 @@ class NativeBuildCacheContractTests(unittest.TestCase):
                     any("exact approved native job" in error for error in errors)
                 )
 
+    def test_rejects_skipped_protected_android_link(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        before, platform = workflow.split("  platform-tests:\n", 1)
+        step = "        run: bash scripts/run_zkp_android_crosslink.sh\n"
+        for change in (
+            "",
+            step + "        if: false\n",
+            step + "        continue-on-error: true\n",
+        ):
+            with self.subTest(change=change):
+                candidate = (
+                    before + "  platform-tests:\n" + platform.replace(step, change, 1)
+                )
+                self.assertTrue(any(
+                    "required Platform Tests must enforce" in error
+                    for error in check_release_contract.check_zkp_native_security_tests(candidate)
+                ))
+
     def test_rejects_removed_native_zkp_count_assertion(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
