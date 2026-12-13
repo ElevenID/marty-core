@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ from ci_affected_packages import (
     CROSS_PACKAGE_TEST_INPUT_OWNERS,
     affected_packages,
     git_changed_paths,
+    main,
 )
 
 
@@ -17,6 +19,45 @@ JWK_FIXTURE = "marty-verification/tests/fixtures/public_key_jwk_vectors.json"
 
 
 class AffectedPackagesTests(unittest.TestCase):
+    def test_check_package_requires_changes_to_its_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            output = root / "github-output"
+            argv = ["selector", "--base", "base", "--head", "head", "--check-package", "protocol"]
+            for path, required in [
+                ("crates/crypto/src/lib.rs", "true"),
+                ("crates/protocol/src/lib.rs", "true"),
+                ("app/src/lib.rs", "false"),
+                ("Cargo.lock", "true"),
+                ("scripts/unknown-build-input.py", "true"),
+            ]:
+                with (
+                    self.subTest(path=path),
+                    mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+                    mock.patch("sys.argv", argv),
+                    mock.patch("ci_affected_packages.git_changed_paths", return_value=[path]),
+                    mock.patch("ci_affected_packages.cargo_metadata", return_value=self.metadata(root)),
+                    mock.patch.object(pathlib.Path, "cwd", return_value=root),
+                ):
+                    output.write_text("", encoding="utf-8")
+                    self.assertEqual(0, main())
+                    self.assertIn(f"required={required}", output.read_text().splitlines())
+
+    def test_check_package_requires_known_workspace_member(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            argv = ["selector", "--base", "base", "--head", "head", "--check-package", "absent"]
+            with (
+                mock.patch("sys.argv", argv),
+                mock.patch("ci_affected_packages.git_changed_paths", return_value=[]),
+                mock.patch("ci_affected_packages.cargo_metadata", return_value=self.metadata(root)),
+                mock.patch.object(pathlib.Path, "cwd", return_value=root),
+                mock.patch("sys.stderr"),
+                self.assertRaises(SystemExit) as exit,
+            ):
+                main()
+            self.assertEqual(2, exit.exception.code)
+
     def metadata(self, root: pathlib.Path) -> dict[str, object]:
         return {
             "workspace_members": ["crypto-id", "protocol-id", "app-id"],
