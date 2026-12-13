@@ -38,6 +38,24 @@ class PreflightPolicyTests(unittest.TestCase):
         self.assertIn("      - rust-lint-compat\n", self.gate)
         self.assertIn('test "$RUST_LINT_COMPAT" = success', self.gate)
 
+    def test_kms_python_chain_clock_runs_once_in_required_public_key_job(self) -> None:
+        kms = self.workflow.split("  kms-role-graphs:\n", 1)[1].split(
+            "  rust-lint-compat:\n", 1
+        )[0]
+        command = (
+            "cargo test --locked -p marty-verification --no-default-features "
+            "--features kms-only,python --lib bindings::chain::clock_tests"
+        )
+        self.assertEqual(self.workflow.count(command), 1)
+        self.assertIn(
+            "      - name: Check KMS-only Python chain clocks\n"
+            "        if: matrix.check == 'public-key-graphs'\n"
+            f"        run: {command}\n",
+            kms,
+        )
+        self.assertIn("      - kms-role-graphs\n", self.gate)
+        self.assertIn('test "$KMS_ROLE_GRAPHS" = success', self.gate)
+
     def test_root_change_still_runs_workspace_bindings_and_zkp(self) -> None:
         root_step = self.affected.split(
             "      - name: Test the workspace after root dependency changes\n", 1
