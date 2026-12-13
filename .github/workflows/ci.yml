@@ -206,6 +206,10 @@ jobs:
       - name: Check KMS-only Python chain clocks
         if: matrix.check == 'public-key-graphs'
         run: cargo test --locked -p marty-verification --no-default-features --features kms-only,python --lib bindings::chain::clock_tests
+      - name: Exercise CSCA and ephemeral-session verification
+        if: matrix.check == 'public-key-graphs' && github.event_name != 'pull_request'
+        shell: bash
+        run: env -u USE_ZK_MOCK cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib
       - name: Prove signing and verification with disposable non-exportable OpenBao keys
         if: matrix.check == 'live-signing' || matrix.check == 'live-verification'
         shell: bash
@@ -735,7 +739,6 @@ jobs:
         run: |
           cargo build --locked -p marty-verification --no-default-features
           cargo build --locked -p marty-verification
-          cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib
           cargo check --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi
           cargo test --locked -p marty-verification --features test-fixtures
       - name: Exercise protocol features

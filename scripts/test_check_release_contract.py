@@ -1326,6 +1326,8 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             "Verify OID4VCI role graphs and security boundaries": "matrix.check == 'oid4vci'",
             "Enforce exact KMS role and public-key graphs": "matrix.check == 'public-key-graphs'",
             "Check KMS-only Python chain clocks": "matrix.check == 'public-key-graphs'",
+            "Exercise CSCA and ephemeral-session verification":
+                "matrix.check == 'public-key-graphs' && github.event_name != 'pull_request'",
             "Prove signing and verification with disposable non-exportable OpenBao keys":
                 "matrix.check == 'live-signing' || matrix.check == 'live-verification'",
         }
@@ -1377,12 +1379,31 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         for command in (
             "cargo build --locked -p marty-verification --no-default-features",
             "cargo build --locked -p marty-verification",
-            "cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib",
             "cargo check --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi",
             "cargo test --locked -p marty-verification --features test-fixtures",
         ):
             self.assertEqual(feature.count(f"          {command}\n"), 1)
             self.assertIn(f"          {command}\n", verification)
+        kms = workflow.split("\n  kms-role-graphs:\n", 1)[1].split(
+            "\n  rust-lint-compat:\n", 1
+        )[0]
+        csca = (
+            "cargo test --locked -p marty-verification --no-default-features "
+            "--features csca,ephemeral-session-keys --lib"
+        )
+        self.assertIn(
+            "      - name: Exercise CSCA and ephemeral-session verification\n"
+            "        if: matrix.check == 'public-key-graphs' && github.event_name != 'pull_request'\n"
+            "        shell: bash\n"
+            f"        run: env -u USE_ZK_MOCK {csca}\n",
+            kms,
+        )
+        self.assertNotIn(csca, feature)
+        self.assertEqual(workflow.count(f"{csca}\n"), 2)
+        affected = workflow.split("\n  affected-tests:\n", 1)[1].split(
+            "\n  zkp-native-security:\n", 1
+        )[0]
+        self.assertIn(f"          {csca}\n", affected)
         protocol = feature.split("      - name: Exercise protocol features\n", 1)[1]
         self.assertIn("        if: matrix.shard == 'protocols'\n        shell: bash\n", protocol)
         self.assertIn("--lib formats::zk_mdoc::tests:: \\", protocol)
