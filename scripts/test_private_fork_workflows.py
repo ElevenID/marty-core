@@ -135,6 +135,12 @@ class CodeQLBoundaryTests(unittest.TestCase):
 
     def test_same_language_coverage_uses_result_uploads_without_source_exports(self):
         self.assertIn("language: [actions, c-cpp, python, rust]", self.workflow)
+        self.assertIn('event: ["${{ github.event_name }}"]', self.workflow)
+        exclusions = self.workflow.split("        exclude:\n", 1)[1].split("    permissions:", 1)[0]
+        self.assertEqual(
+            [line.strip() for line in exclusions.splitlines() if not line.strip().startswith("#")],
+            ["- event: merge_group", "language: rust"],
+        )
         self.assertIn("name: Analyze (${{ matrix.language }})", self.workflow)
         self.assertEqual(self.workflow.count("branches: [main, maintenance/0.1.x]"), 2)
         self.assertIn('cron: "47 11 * * 4"', self.workflow)
