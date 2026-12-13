@@ -58,7 +58,7 @@ remain validated even when their presence is optional.
 |---|---|
 | mdoc | `verify_mdoc_presentation_with_policy_at` uses the resolved profile and explicit verifier clock. Prepared status requests retain the same policy and revalidate the original presentation after awaited work. |
 | eMRTD | `verify_emrtd_with_policy_at` reparses the raw SOD, validates its actual DSC using governed material, checks the allowed CMS signature, and verifies committed data-group hashes. |
-| Existing JSON DTC | `verify_dtc_json_with_policy_at` and its authenticated-status variant use profile authority, algorithm rules, validity/freshness, and current-status requirements. Presented roots do not create trust. This does not add ICAO ASN.1 DTC conformance. |
+| ICAO DTC | The canonical protocol format requires ASN.1 DER DTCContentInfo. The existing JSON DTC reader cannot establish that encoding, so its new governed entry points return an explicit unsupported-format error. Existing legacy JSON compatibility APIs remain separate. |
 
 The current passport passive-authentication adapter does not extract authenticated
 credential validity or issuance claims. Its profile must explicitly set

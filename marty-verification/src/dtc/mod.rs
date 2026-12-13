@@ -7,7 +7,6 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::certificate_policy::ResolvedCertificatePolicy;
 use crate::error::{codes as error_codes, VerificationError, VerificationResult};
 use crate::verification::ChainValidator;
 use base64::{engine::general_purpose, Engine as _};
@@ -683,63 +682,6 @@ fn validate_chain(trust_anchors: &[String], chain: &[String]) -> VerificationRes
     Ok(result.valid)
 }
 
-fn check_dtc_signature_policy(
-    policy: Option<&ResolvedCertificatePolicy>,
-    public_key_pem: &str,
-) -> VerificationResult<()> {
-    let Some(policy) = policy else {
-        return Ok(());
-    };
-    let algorithm = match detect_curve_from_public_key_pem(public_key_pem)? {
-        EcCurve::P256 => "ES256",
-        EcCurve::P384 => "ES384",
-    };
-    if !policy.allows_signature_algorithm(algorithm) {
-        return Err(VerificationError::dtc_signature_invalid(format!(
-            "DTC signature algorithm {algorithm} is not allowed by the selected Trust Profile"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_governed_chain(
-    policy: &ResolvedCertificatePolicy,
-    chain: &[String],
-    now: time::OffsetDateTime,
-) -> VerificationResult<bool> {
-    let signer = chain.first().ok_or_else(|| {
-        VerificationError::dtc_trust_chain_invalid("DTC Signer certificate chain is missing")
-    })?;
-    validate_dtc_signer_eku(signer)?;
-    let chain = chain
-        .iter()
-        .map(|pem| {
-            let (label, der) = pem_rfc7468::decode_vec(pem.as_bytes()).map_err(|error| {
-                VerificationError::dtc_trust_chain_invalid(format!(
-                    "Invalid DTC certificate encoding: {error}"
-                ))
-            })?;
-            if label != "CERTIFICATE" {
-                return Err(VerificationError::dtc_trust_chain_invalid(
-                    "DTC chain entries must be certificates",
-                ));
-            }
-            Ok(der)
-        })
-        .collect::<VerificationResult<Vec<_>>>()?;
-    let result = policy.validate_chain_der_at(&chain, now).map_err(|error| {
-        VerificationError::dtc_trust_chain_invalid(format!(
-            "Governed DTC certificate validation failed: {error}"
-        ))
-    })?;
-    if !result.valid {
-        return Err(VerificationError::dtc_trust_chain_invalid(
-            result.errors.join("; "),
-        ));
-    }
-    Ok(true)
-}
-
 fn record_check(
     checks: &mut Vec<Value>,
     errors: &mut Vec<String>,
@@ -954,7 +896,33 @@ fn validate_bounded_text(
     Ok(text.to_string())
 }
 
-/// Verify a DTC using verifier-selected PKI trust material.
+/// Governed ICAO DTC verification is unavailable for the legacy JSON encoding.
+///
+/// Marty `ICAO_DTC` identifies ASN.1 DER DTCContentInfo. Applying a certificate
+/// policy to the older JSON record would not establish that format's claims.
+/// This entry point rejects explicitly until the canonical decoder is supported.
+pub fn verify_dtc_json_with_policy_at(
+    _input: &str,
+    _policy: &crate::certificate_policy::ResolvedCertificatePolicy,
+    _now: time::OffsetDateTime,
+) -> VerificationResult<String> {
+    Err(VerificationError::dtc_unsupported(
+        "Governed ICAO_DTC requires ASN.1 DER DTCContentInfo; the legacy JSON DTC reader cannot establish that format",
+    ))
+}
+
+/// Separately authenticated status cannot replace the missing canonical decoder.
+pub fn verify_dtc_json_with_policy_and_status_at(
+    input: &str,
+    _current_status: Option<&AuthenticatedDtcStatus>,
+    policy: &crate::certificate_policy::ResolvedCertificatePolicy,
+    now: time::OffsetDateTime,
+) -> VerificationResult<String> {
+    verify_dtc_json_with_policy_at(input, policy, now)
+}
+
+/// Verify the legacy JSON DTC format using verifier-selected PKI trust material.
+/// This compatibility API does not establish canonical ICAO ASN.1 conformance.
 ///
 /// `trust_anchors_pem` is policy input and MUST come from the verifier's
 /// governed CSCA store; it must never be copied from the presented credential.
@@ -977,59 +945,8 @@ pub fn verify_dtc_json_with_status(
     input: &str,
     current_status: Option<&AuthenticatedDtcStatus>,
 ) -> VerificationResult<String> {
-    verify_dtc_at(input, current_status, None, time::OffsetDateTime::now_utc())
-}
-
-/// Verify a DTC using an already authorized Marty Trust Profile and verifier clock.
-/// Certificate roots in the presented JSON are ignored on this governed path.
-pub fn verify_dtc_json_with_policy_at(
-    input: &str,
-    policy: &ResolvedCertificatePolicy,
-    now: time::OffsetDateTime,
-) -> VerificationResult<String> {
-    verify_dtc_at(input, None, Some(policy), now)
-}
-
-/// Governed certificate verification with separately authenticated lifecycle evidence.
-pub fn verify_dtc_json_with_policy_and_status_at(
-    input: &str,
-    current_status: Option<&AuthenticatedDtcStatus>,
-    policy: &ResolvedCertificatePolicy,
-    now: time::OffsetDateTime,
-) -> VerificationResult<String> {
-    verify_dtc_at(input, current_status, Some(policy), now)
-}
-
-fn verify_dtc_at(
-    input: &str,
-    current_status: Option<&AuthenticatedDtcStatus>,
-    certificate_policy: Option<&ResolvedCertificatePolicy>,
-    now: time::OffsetDateTime,
-) -> VerificationResult<String> {
-    if let Some(policy) = certificate_policy {
-        policy
-            .require_format("ICAO_DTC")
-            .map_err(VerificationError::dtc_unsupported)?;
-    }
-    let now_epoch = u64::try_from(now.unix_timestamp()).map_err(|_| {
-        VerificationError::dtc_invalid("DTC evaluation time must not precede the Unix epoch")
-    })?;
-    let status_now = DateTime::<Utc>::from_timestamp(now.unix_timestamp(), now.nanosecond())
-        .ok_or_else(|| VerificationError::dtc_invalid("DTC evaluation time is out of range"))?;
-    if input.len() > 2 * 1024 * 1024 {
-        return Err(VerificationError::dtc_invalid(
-            "DTC payload exceeds supported bounds",
-        ));
-    }
-    let value: Value = if certificate_policy.is_some() {
-        marty_crypto::strict_json::parse_unique_json(input.as_bytes()).map_err(|error| {
-            VerificationError::dtc_invalid(format!("Invalid DTC payload: {error}"))
-        })?
-    } else {
-        serde_json::from_str(input).map_err(|error| {
-            VerificationError::dtc_invalid(format!("Invalid DTC payload: {error}"))
-        })?
-    };
+    let value: Value = serde_json::from_str(input)
+        .map_err(|e| VerificationError::dtc_invalid(format!("Invalid DTC payload: {}", e)))?;
     let record: DtcRecord = serde_json::from_value(value.clone())
         .map_err(|e| VerificationError::dtc_invalid(format!("Invalid DTC payload: {}", e)))?;
     let norm = normalize_record(record.clone());
@@ -1053,8 +970,7 @@ fn verify_dtc_at(
         match canonical_payload(&norm) {
             Ok(payload) => {
                 if let Some(pub_pem) = signer_public_key_pem.as_deref() {
-                    let verification = check_dtc_signature_policy(certificate_policy, pub_pem)
-                        .and_then(|()| verify_ecdsa(&payload, &sig_info.signature, pub_pem))
+                    let verification = verify_ecdsa(&payload, &sig_info.signature, pub_pem)
                         .and_then(|valid| {
                             if valid {
                                 return Ok(true);
@@ -1143,48 +1059,16 @@ fn verify_dtc_at(
         );
     }
 
-    if let Some(policy) = certificate_policy {
-        let parse = |value: &str| -> Result<Option<time::OffsetDateTime>, String> {
-            if value.is_empty() {
-                return Ok(None);
-            }
-            parse_iso_to_epoch(value)
-                .and_then(|seconds| i64::try_from(seconds).ok())
-                .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok())
-                .map(Some)
-                .ok_or_else(|| "DTC authenticated timestamp is invalid".into())
-        };
-        let temporal = (|| {
-            policy.validate_credential_issued_at(parse(&record.creation_date)?, now)?;
-            let expiry = if record.dtc_valid_until.is_empty() {
-                &record.expiry_date
-            } else {
-                &record.dtc_valid_until
-            };
-            policy.validate_credential_window(parse(&record.dtc_valid_from)?, parse(expiry)?, now)
-        })();
-        if let Err(error) = temporal {
-            is_valid = false;
-            record_check(
-                &mut checks,
-                &mut errors,
-                &mut error_codes_out,
-                "GovernedTemporalPolicy",
-                false,
-                Some(error),
-                Some(error_codes::DTC_INVALID),
-            );
-        }
-    }
-    let clock_skew = certificate_policy.map_or(0, |policy| {
-        u64::from(policy.validation_policy().max_clock_skew_seconds)
-    });
-
     // Temporal validation: check dtc_valid_from, dtc_valid_until, and expiry_date
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
     // Check not-yet-valid (dtc_valid_from)
     if !record.dtc_valid_from.is_empty() {
         if let Some(valid_from) = parse_iso_to_epoch(&record.dtc_valid_from) {
-            if now_epoch.saturating_add(clock_skew) < valid_from {
+            if now_epoch < valid_from {
                 is_valid = false;
                 record_check(
                     &mut checks,
@@ -1223,7 +1107,7 @@ fn verify_dtc_at(
 
     if let Some(expiry_str) = expiry_to_check {
         if let Some(expiry_epoch) = parse_iso_to_epoch(expiry_str) {
-            if now_epoch.saturating_sub(clock_skew) > expiry_epoch {
+            if now_epoch > expiry_epoch {
                 is_valid = false;
                 record_check(
                     &mut checks,
@@ -1266,7 +1150,7 @@ fn verify_dtc_at(
             Some(error_codes::DTC_REVOKED),
         );
     } else {
-        match validate_current_status(&record, current_status, status_now) {
+        match validate_current_status(&record, current_status, Utc::now()) {
             CurrentStatusValidation::Good(evidence) => {
                 revocation_status = DtcRevocationStatus::Good;
                 accepted_status_evidence = Some(evidence);
@@ -1316,21 +1200,6 @@ fn verify_dtc_at(
                 Some(error_codes::DTC_REVOCATION_STATUS_INVALID),
             ),
         }
-    }
-
-    if certificate_policy.is_some_and(|policy| policy.credential_status_hard_fail())
-        && revocation_status != DtcRevocationStatus::Good
-    {
-        is_valid = false;
-        record_check(
-            &mut checks,
-            &mut errors,
-            &mut error_codes_out,
-            "GovernedStatusPolicy",
-            false,
-            Some("Selected TrustProfile requires authenticated current DTC status".into()),
-            Some(error_codes::DTC_REVOCATION_STATUS_UNAVAILABLE),
-        );
     }
 
     // Type-specific checks
@@ -1546,11 +1415,7 @@ fn verify_dtc_at(
             }
         }
     }
-    let chain_validation = match certificate_policy {
-        Some(policy) => validate_governed_chain(policy, &cert_chain, now),
-        None => validate_chain(&trust_anchors, &cert_chain),
-    };
-    match chain_validation {
+    match validate_chain(&trust_anchors, &cert_chain) {
         Ok(chain_ok) => {
             is_valid &= chain_ok;
             record_check(
@@ -1603,7 +1468,6 @@ fn verify_dtc_at(
         "error_codes": error_codes_out,
         "dtc_data": record,
         "error_message": error_message,
-        "certificate_policy": certificate_policy.filter(|_| is_valid).map(ResolvedCertificatePolicy::provenance),
     });
 
     serde_json::to_string(&resp).map_err(|e| {

@@ -78,6 +78,7 @@ pub enum MdocCertificateTrustFailure {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MdocIssuerVerificationResult {
+    /// The evaluated governed policy, emitted only after issuer authentication succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate_policy: Option<CertificatePolicyProvenance>,
     pub signature_valid: bool,
@@ -96,6 +97,7 @@ pub struct MdocIssuerVerificationResult {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MdocPresentationVerificationResult {
+    /// The evaluated governed policy, emitted only after issuer and device authentication succeed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate_policy: Option<CertificatePolicyProvenance>,
     pub issuer_signature_valid: bool,
@@ -644,29 +646,25 @@ fn select_mdoc_iaca_with_policy(
         if !ca.ca || !usage.0.contains(KeyUsages::KeyCertSign) {
             continue;
         }
-        let mut validator = if let Some(policy) = policy {
-            ChainValidator::with_policy(
-                certificate_validation_config(now)?,
-                policy.validation_policy().clone(),
-            )
-            .map_err(|error| error.to_string())?
+        let valid = if let Some(policy) = policy {
+            policy
+                .validate_chain_against_root_der_at(chain, &der, now)
+                .is_ok_and(|result| result.valid)
         } else {
-            ChainValidator::with_config(certificate_validation_config(now)?)
+            let mut validator = ChainValidator::with_config(certificate_validation_config(now)?);
+            validator
+                .add_trust_anchor_der(&der)
+                .map_err(|_| "Invalid governed mdoc IACA".to_owned())?;
+            // Preserve the legacy IACA profile's explicit-anchor treatment.
+            let mut completed_chain = chain.to_vec();
+            if completed_chain.last() != Some(&der) {
+                completed_chain.push(der.clone());
+            }
+            validator
+                .validate_chain_der(&completed_chain)
+                .is_ok_and(|result| result.valid)
         };
-        validator
-            .add_trust_anchor_der(&der)
-            .map_err(|_| "Invalid governed mdoc IACA".to_owned())?;
-        // Include this exact configured candidate in constraint validation;
-        // the generic validator's omitted-anchor fast path otherwise checks
-        // only its subject/signature. Preserve every original chain byte.
-        let mut completed_chain = chain.to_vec();
-        if completed_chain.last() != Some(&der) {
-            completed_chain.push(der.clone());
-        }
-        if validator
-            .validate_chain_der(&completed_chain)
-            .is_ok_and(|result| result.valid)
-        {
+        if valid {
             matched.push(der);
         }
     }
@@ -1030,18 +1028,15 @@ fn validated_mso_evidence_with_policy(
         return Err("MSO validity window is contradictory".to_string());
     }
     if let Some(policy) = policy {
-        policy.validate_credential_window(
+        policy.validate_credential_validity_at(
             Some(mso.validity_info.valid_from),
             Some(mso.validity_info.valid_until),
             verification_time,
         )?;
-    } else {
-        if verification_time < mso.validity_info.valid_from {
-            return Err("MSO is not yet valid".to_string());
-        }
-        if verification_time > mso.validity_info.valid_until {
-            return Err("MSO is expired".to_string());
-        }
+    } else if verification_time < mso.validity_info.valid_from {
+        return Err("MSO is not yet valid".to_string());
+    } else if verification_time > mso.validity_info.valid_until {
+        return Err("MSO is expired".to_string());
     }
 
     let digest_algorithm = match mso.digest_algorithm {

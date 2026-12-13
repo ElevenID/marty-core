@@ -37,9 +37,12 @@ pub struct EmrtdVerificationResult {
     pub sod_signature_status: SignatureStatus,
     /// Data group hash verification status.
     pub dg_hash_status: HashStatus,
-    /// DSC revocation status (requires CRLs to be provided via options).
+    /// DSC revocation established by the explicit CRL options path.
+    /// The governed chain API does not yet return a typed revocation verdict,
+    /// so that path conservatively leaves this Unchecked. This field never
+    /// establishes the passport's own lifecycle status.
     pub revocation_status: RevocationStatus,
-    /// The governed certificate policy actually evaluated, when this path was used.
+    /// The evaluated governed certificate policy, emitted only after verification succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate_policy: Option<CertificatePolicyProvenance>,
 }
@@ -104,7 +107,7 @@ pub enum RevocationStatus {
     NotRevoked,
     /// Certificate has been revoked.
     Revoked,
-    /// CRL check was not performed (no CRLs provided).
+    /// DSC revocation was not established as a distinct typed result.
     Unchecked,
 }
 
@@ -454,15 +457,22 @@ pub fn verify_emrtd_with_policy_at(
         result.error_codes.push("EMRTD_POLICY_UNSUPPORTED".into());
         return result;
     }
-    if let Err(error) = policy.validate_credential_issued_at(None, now) {
-        result.errors.push(error);
+    // Passive authentication does not establish a passport's issuance time,
+    // complete validity interval, or current document lifecycle status. Do not
+    // substitute DSC validity or a successful certificate CRL check for those
+    // distinct credential claims.
+    let supported_time = policy
+        .validate_credential_validity_at(None, None, now)
+        .and_then(|()| policy.validate_credential_issued_at(None, now));
+    if let Err(error) = supported_time {
+        result.errors.push(format!(
+            "Passport passive authentication cannot satisfy this Trust Profile: {error}"
+        ));
         result.error_codes.push("EMRTD_POLICY_UNSUPPORTED".into());
         return result;
     }
-    if policy.requires_credential_status() {
-        result
-            .errors
-            .push("This eMRTD consumer does not support credential status-list evidence".into());
+    if policy.credential_status_hard_fail() {
+        result.errors.push("Trust Profile requires credential status evidence that passport passive authentication does not supply".into());
         result.error_codes.push("EMRTD_POLICY_UNSUPPORTED".into());
         return result;
     }
@@ -498,9 +508,6 @@ pub fn verify_emrtd_with_policy_at(
                 result.certificate_chain.push(anchor.clone());
             }
             result.trust_anchor_subject = Some(anchor);
-            if policy.requires_certificate_revocation_evidence() && warnings.is_empty() {
-                result.revocation_status = RevocationStatus::NotRevoked;
-            }
             result.warnings.extend(warnings);
         }
         Err(error) => {
@@ -551,7 +558,7 @@ fn verify_governed_dsc_chain(
             continue;
         }
         let validation = policy
-            .validate_chain_to_root_at(&[dsc_der.clone()], &root_der, now)
+            .validate_chain_against_root_der_at(std::slice::from_ref(&dsc_der), &root_der, now)
             .map_err(VerificationError::internal)?;
         if validation.valid {
             return Ok((
@@ -631,14 +638,23 @@ fn finish_emrtd_verification(
     result.verified = result.dsc_chain_status == ChainStatus::Valid
         && result.sod_signature_status == SignatureStatus::Valid
         && result.dg_hash_status == HashStatus::Valid;
-    if result.revocation_status == RevocationStatus::Unchecked {
-        result
-            .warnings
-            .push("DSC revocation has not been established by authenticated evidence".to_string());
+    if let Some(policy) = policy {
+        if policy.requires_credential_status() {
+            result.warnings.push("Current passport lifecycle status is unavailable; the Trust Profile permits a soft failure".into());
+        }
+        // Certificate revocation, when required, was evaluated by the shared
+        // policy validator. Its result has no typed revocation observation,
+        // so do not infer a DSC verdict from validity or warning text. This
+        // conservative DSC field is separate from passport lifecycle status.
+    } else {
+        result.warnings.push(
+            "DSC revocation was not checked because no CRL evidence was supplied".to_string(),
+        );
     }
     if result.verified {
         result.certificate_policy = policy.map(|policy| policy.provenance().clone());
     }
+
     result
 }
 

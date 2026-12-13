@@ -875,7 +875,7 @@ impl ChainValidator {
     ) -> Result<bool, String> {
         let now = now
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| "Revocation time precedes Unix epoch")?
+            .map_err(|_| "Revocation observation precedes Unix epoch")?
             .as_secs();
         let cert_der = cert
             .to_der()
@@ -936,7 +936,7 @@ impl ChainValidator {
     ) -> Result<bool, String> {
         let now = now
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| "Revocation time precedes Unix epoch")?
+            .map_err(|_| "Revocation observation precedes Unix epoch")?
             .as_secs();
         let cert_der = cert
             .to_der()

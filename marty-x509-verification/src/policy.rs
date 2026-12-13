@@ -75,7 +75,7 @@ impl CertificateValidationPolicy {
                 ));
             }
         }
-        if self.max_clock_skew_seconds > 3600 {
+        if self.max_clock_skew_seconds > 3_600 {
             return Err("Certificate clock skew exceeds the protocol's one-hour bound".into());
         }
         Ok(())
