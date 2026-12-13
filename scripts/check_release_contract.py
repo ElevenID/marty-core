@@ -416,7 +416,7 @@ WASM_SECURITY_TEST_STEPS = {
 }
 CI_GATE_SHA256 = "044d9ad522b311d5b5634b54a03d3baa651e1802f681cec707c3eeb43cdbdce2"
 ZKP_NATIVE_SECURITY_JOB_SHA256 = (
-    "3a5dc954cbe993dbc5abc58b2d15542d22b25259461bccad8b58e71d9dbe9eb0"
+    "8335e24f479b5bb1cef5610fedca370362951bdae36e4b3e14d9deefa807146a"
 )
 WASM_SECURITY_WORKFLOW_ENV = """env:
   CARGO_TERM_COLOR: always
@@ -854,6 +854,40 @@ def check_zkp_native_security_tests(workflow_text: str | None = None) -> list[st
         errors.append(
             ".github/workflows/ci.yml: zkp-native-security must unconditionally enforce "
             "native regression test failures"
+        )
+    # Protected jobs move the cross-link to the required Platform Tests runner.
+    # Require the whole step block so a skip condition or tolerated failure fails preflight.
+    approved_android_steps = """      - name: Install native cryptography dependencies for Android
+        run: sudo apt-get update && sudo apt-get install --yes binutils cmake libbenchmark-dev libgtest-dev libssl-dev libzstd-dev zlib1g-dev
+      - name: Fetch public target inputs for offline Android cross-link
+        if: vars.PRIVATE_FORKS_ENABLED != 'true'
+        run: cargo fetch --locked
+      - name: Cross-link the real prover for all packaged Android ABIs
+        shell: bash
+        run: bash scripts/run_zkp_android_crosslink.sh
+"""
+    platform_block = re.search(
+        r"^  platform-tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
+        contents.replace("\r\n", "\n"),
+        re.MULTILINE | re.DOTALL,
+    )
+    platform_header = """    name: Platform Tests (ubuntu-26.04)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    steps:
+"""
+    if (
+        platform_block is None
+        or not platform_block[1].startswith(platform_header)
+        or not re.search(
+            rf"{re.escape(approved_android_steps)}(?=^      - )",
+            platform_block[1], re.MULTILINE,
+        )
+        or "continue-on-error:" in platform_block[1]
+    ):
+        errors.append(
+            ".github/workflows/ci.yml: required Platform Tests must enforce the "
+            "protected Android prover cross-link"
         )
     required_gate_fragments = (
         "      - zkp-native-security\n",
