@@ -155,6 +155,25 @@ class AffectedPackagesTests(unittest.TestCase):
                 )
         self.assertEqual((False, ["app", "crypto", "protocol"]), result)
 
+    def test_codeql_only_inputs_do_not_select_rust_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            metadata = self.metadata(root)
+            ci_only = [
+                ".github/workflows/codeql.yml",
+                "scripts/test_private_fork_workflows.py",
+            ]
+            with mock.patch.object(pathlib.Path, "cwd", return_value=root):
+                self.assertEqual((False, []), affected_packages(ci_only, metadata))
+                self.assertEqual(
+                    (False, ["app", "crypto", "protocol"]),
+                    affected_packages(ci_only + ["crates/crypto/src/lib.rs"], metadata),
+                )
+                self.assertEqual(
+                    (True, []),
+                    affected_packages(ci_only + [".github/workflows/ci.yml"], metadata),
+                )
+
     def test_unowned_inputs_require_the_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)

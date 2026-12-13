@@ -14,6 +14,13 @@ ROOT_INVALIDATORS = {
     "rust-toolchain.toml",
 }
 
+# These exact inputs are owned by separate workflow and Python checks.
+# Keep unknown files and general workflow changes on the workspace fallback.
+NON_RUST_CI_INPUTS = {
+    ".github/workflows/codeql.yml",
+    "scripts/test_private_fork_workflows.py",
+}
+
 # Cargo metadata cannot express test-source imports across workspace packages.
 # Crypto's JWK integration test embeds this Verification-owned contract directly.
 # This is a test-only edge, not a library change: its Cargo consumers need not
@@ -58,7 +65,7 @@ def affected_packages(
                 # obligation vanished. Keep the workspace fallback.
                 return True, []
             extra_test_packages.update(extra_owners)
-        else:
+        elif str(path) not in NON_RUST_CI_INPUTS:
             # Shared scripts/configuration and removed packages have no proven
             # owner in current metadata. Never turn uncertainty into no tests.
             return True, []
