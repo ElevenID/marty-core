@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -118,6 +119,25 @@ class PreflightPolicyTests(unittest.TestCase):
         for command in (command for command in skipped if command != biometric):
             with self.subTest(command=command):
                 self.assertIn(re.sub(r"^(cargo \w+)", r"\1 --locked", command), matrix_commands)
+
+    def test_featureless_crates_run_once_in_required_protected_jobs(self) -> None:
+        root = WORKFLOW.parents[2]
+        for crate in ("marty-emrtd-issuance", "marty-status"):
+            with self.subTest(crate=crate):
+                manifest = tomllib.loads((root / crate / "Cargo.toml").read_text())
+                self.assertNotIn("default", manifest.get("features", {}))
+        crate_step = self.workflow.split("      - name: Exercise crate features\n", 1)[1].split(
+            "      - name: Exercise verification features\n", 1
+        )[0]
+        emrtd_step = self.workflow.split("      - name: Enforce exact KMS role and public-key graphs\n", 1)[1].split(
+            "      - name: Prove issuer signing", 1
+        )[0]
+        self.assertIn("for crate in marty-crypto marty-secure-storage; do", crate_step)
+        self.assertNotIn("marty-emrtd-issuance", crate_step)
+        self.assertEqual(crate_step.count("cargo test --locked -p marty-status\n"), 1)
+        self.assertEqual(emrtd_step.count("cargo test --locked -p marty-emrtd-issuance\n"), 1)
+        self.assertIn("      - kms-role-graphs\n", self.gate)
+        self.assertIn("      - feature-matrix\n", self.gate)
 
     def test_push_gate_requires_every_full_matrix_result(self) -> None:
         step = self.gate.split(
