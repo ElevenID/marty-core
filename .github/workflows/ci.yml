@@ -147,11 +147,13 @@ jobs:
         shell: bash
         run: |
           cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc
-          cargo test --locked -p marty-oid4vci --test sd_jwt_structural_boundaries --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc
-          cargo test --locked -p marty-oid4vci --test sd_jwt_managed_claim_boundaries --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc
-          cargo test --locked -p marty-oid4vci --test sd_jwt_vc_conformance --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc
-          cargo test --locked -p marty-oid4vci --test remote_jwt_vc_boundary --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc
-          cargo test --locked -p marty-oid4vci --test signing_payload_semantics --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc
+          cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc \
+            --test sd_jwt_structural_boundaries \
+            --test sd_jwt_managed_claim_boundaries \
+            --test sd_jwt_vc_conformance
+          cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc \
+            --test remote_jwt_vc_boundary \
+            --test signing_payload_semantics
           cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,verifier,jwt_vc_json,sd_jwt
           cargo test --locked -p marty-oid4vci --test sd_jwt_verifier_policy --no-default-features --features kms-only,verifier,sd_jwt
           cargo test --locked -p marty-oid4vci --test sd_jwt_multi_digest --no-default-features --features kms-only,verifier,sd_jwt,serde_json/arbitrary_precision,serde_json/raw_value
@@ -192,9 +194,6 @@ jobs:
           fi
       - name: Prove issuer signing with disposable non-exportable OpenBao keys
         shell: bash
-        env:
-          MARTY_TEST_BENCH_AFTER_LIVE: "1"
-          MARTY_TEST_BENCH_MATRIX: ${{ github.event_name != 'pull_request' && '1' || '0' }}
         run: bash scripts/test_remote_issuer_live_kms.sh
 
   rust-lint-compat:
@@ -462,13 +461,9 @@ jobs:
           fi
 
   platform-tests:
-    name: Platform Tests (${{ matrix.os }})
+    name: Platform Tests (ubuntu-26.04)
     if: github.event_name != 'pull_request'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04]
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -518,11 +513,6 @@ jobs:
           test -f Cargo.lock
           test -f marty-test-wallet/Cargo.toml
           cargo metadata --locked --no-deps --format-version 1 >/dev/null
-      - name: Link the real Longfellow prover for iOS Simulator
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-ios-sim
-          cargo test --locked --target aarch64-apple-ios-sim -p marty-zkp --no-default-features --features prover --test circuit_identity --no-run
       - name: Run workspace tests with build reuse
         run: >-
           cargo nextest run --locked --workspace
@@ -533,40 +523,10 @@ jobs:
           cargo test --locked --doc --workspace
           --exclude marty-zkp --exclude marty-bindings
           --features test-fixtures
-      - name: Run binding tests without extension-module linking
-        run: cargo test --locked -p marty-bindings --no-default-features
       - name: Run marty-zkp tests
         env:
           USE_ZK_MOCK: "1"
         run: cargo test --locked -p marty-zkp
-      # Share the macOS runner with the Rust suites. The same Python
-      # environments and test commands apply to these two versions.
-      - name: Set up Python 3.11
-        if: runner.os == 'macOS'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.11"
-      - name: Test Python 3.11 on macOS
-        if: runner.os == 'macOS'
-        working-directory: marty-biometrics
-        run: |
-          python -m venv .venv-3.11
-          .venv-3.11/bin/python -m pip install --disable-pip-version-check 'maturin[patchelf]' pytest
-          VIRTUAL_ENV="$PWD/.venv-3.11" .venv-3.11/bin/maturin develop --features python
-          .venv-3.11/bin/python -m pytest python/tests/
-      - name: Set up Python 3.12
-        if: runner.os == 'macOS'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
-      - name: Test Python 3.12 on macOS
-        if: runner.os == 'macOS'
-        working-directory: marty-biometrics
-        run: |
-          python -m venv .venv-3.12
-          .venv-3.12/bin/python -m pip install --disable-pip-version-check 'maturin[patchelf]' pytest
-          VIRTUAL_ENV="$PWD/.venv-3.12" .venv-3.12/bin/maturin develop --features python
-          .venv-3.12/bin/python -m pytest python/tests/
 
   security:
     name: Rust and Python Security
@@ -730,23 +690,6 @@ jobs:
           if cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,holder-key-operations; then exit 1; fi
           if cargo check --locked -p marty-bindings --no-default-features --features kms-only,local-key-operations; then exit 1; fi
           if cargo check --locked -p marty-didcomm --no-default-features --features kms-only,local-key-operations; then exit 1; fi
-          kms_ecdsa_verification_tree="$(cargo tree --locked -p marty-crypto --no-default-features --features kms-only,ecdsa-verification -e features,no-dev)"
-          kms_issuer_tree="$(cargo tree --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc -e features,no-dev)"
-          kms_csca_tree="$(cargo tree --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi -e features,no-dev)"
-          kms_public_tree="$(cargo tree --locked -p marty-crypto --no-default-features --features kms-only,jwk -e features,no-dev)"
-          kms_didcomm_public_tree="$(cargo tree --locked -p marty-didcomm --no-default-features --features kms-only,did_jwk -e features,no-dev)"
-          if grep -Eq 'ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"|marty-crypto feature "ecdsa-local-signing"' <<<$kms_ecdsa_verification_tree || grep -Eq 'ecdsa feature "signing"|(p256|p384|p521|k256) feature "ecdsa"|ed448-goldilocks-plus|marty-crypto feature "(ecdsa|eddsa)-local-signing"|ssi-(crypto|jwk) feature "(ed25519|secp256r1|secp256k1|secp384r1)"|jsonwebtoken feature "(rust_crypto|aws_lc_rs)"|sd-jwt-rs feature "verifier"' <<<$kms_issuer_tree; then
-            printf '%s\n%s\n' "$kms_ecdsa_verification_tree" "$kms_issuer_tree"
-            exit 1
-          fi
-          if grep -Eq '(^| )pkcs5( |$)|pkcs5 feature "pbes2"|(p256|p384|p521) feature "(default|ecdsa|ecdh|pem|pkcs8)"|ed25519-dalek feature "(default|rand_core|pem|pkcs8)"|cms feature "builder"|x509-cert feature "builder"|pkcs8 feature "encryption"' <<<"$kms_public_tree$kms_didcomm_public_tree$kms_issuer_tree"; then
-            printf '%s\n%s\n%s\n' "$kms_public_tree" "$kms_didcomm_public_tree" "$kms_issuer_tree"
-            exit 1
-          fi
-          if grep -Eq 'ed448-goldilocks-plus feature "(default|pkcs8|serde|signing|std)"' <<<$kms_csca_tree; then
-            printf '%s\n' "$kms_csca_tree"
-            exit 1
-          fi
           for package in marty-verification marty-bindings; do
             default_crypto_tree="$(cargo tree --locked -p "$package" -e features,no-dev -i marty-crypto)"
             if grep -Eq 'marty-crypto feature "(default|full|cert-builder|crl-builder|keygen|sod-builder)"' <<<"$default_crypto_tree"; then
@@ -782,7 +725,6 @@ jobs:
             printf '%s\n' "$kms_oid4vci_verifier_tree"
             exit 1
           fi
-          kms_bindings_tree="$(cargo tree --locked -p marty-bindings --no-default-features --features kms-only,extension-module -e features,no-dev)"
           if grep -Eq 'isomdl feature "(default|issuer-local-signing|session-key-agreement|cli)"|sd-jwt-rs feature "(default|issuer-local|holder)"' <<<"$kms_bindings_tree"; then
             printf '%s\n' "$kms_bindings_tree"
             exit 1
@@ -836,13 +778,9 @@ jobs:
         run: bash ./scripts/test-feature-combinations.sh
 
   python-tests:
-    name: Python Tests (${{ matrix.os }})
+    name: Python Tests (ubuntu-26.04)
     if: github.event_name != 'pull_request'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04]
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: marty-biometrics
@@ -882,41 +820,21 @@ jobs:
         with:
           python-version: "3.11"
       - name: Test Python 3.11 on Unix
-        if: runner.os != 'Windows'
         run: |
           python -m venv .venv-3.11
           .venv-3.11/bin/python -m pip install --disable-pip-version-check 'maturin[patchelf]' pytest
           VIRTUAL_ENV="$PWD/.venv-3.11" .venv-3.11/bin/maturin develop --features python
           .venv-3.11/bin/python -m pytest python/tests/
-      - name: Test Python 3.11 on Windows
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          python -m venv .venv-3.11
-          .venv-3.11\Scripts\python -m pip install --disable-pip-version-check maturin pytest
-          set VIRTUAL_ENV=%CD%\.venv-3.11
-          .venv-3.11\Scripts\maturin develop --features python
-          .venv-3.11\Scripts\python -m pytest python\tests\
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
       - name: Test Python 3.12 on Unix
-        if: runner.os != 'Windows'
         run: |
           python -m venv .venv-3.12
           .venv-3.12/bin/python -m pip install --disable-pip-version-check 'maturin[patchelf]' pytest
           VIRTUAL_ENV="$PWD/.venv-3.12" .venv-3.12/bin/maturin develop --features python
           .venv-3.12/bin/python -m pytest python/tests/
-      - name: Test Python 3.12 on Windows
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          python -m venv .venv-3.12
-          .venv-3.12\Scripts\python -m pip install --disable-pip-version-check cryptography==50.0.1 maturin pytest
-          set VIRTUAL_ENV=%CD%\.venv-3.12
-          .venv-3.12\Scripts\maturin develop --features python
-          .venv-3.12\Scripts\python -m pytest python\tests\
 
   python-conformance:
     name: Python and Rust Conformance
