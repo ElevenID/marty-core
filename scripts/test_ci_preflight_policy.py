@@ -58,7 +58,7 @@ class PreflightPolicyTests(unittest.TestCase):
         self.assertIn('test "$PREFLIGHT" = success', self.gate)
         self.assertIn('test "$AFFECTED_TESTS" = success', self.gate)
 
-    def test_feature_combinations_only_skip_checks_owned_by_required_matrix(self) -> None:
+    def test_feature_combinations_only_skip_checks_owned_by_required_jobs(self) -> None:
         matrix = self.workflow.split("  feature-matrix:\n", 1)[1].split(
             "  feature-combinations:\n", 1
         )[0]
@@ -69,19 +69,31 @@ class PreflightPolicyTests(unittest.TestCase):
         for job in (matrix, combinations):
             self.assertIn(event_guard, job)
             self.assertIn("runs-on: ubuntu-26.04", job)
-        self.assertIn('MATRIX_FEATURES_COVERED: "1"', combinations)
+        self.assertIn('CI_FEATURE_CHECKS_COVERED: "1"', combinations)
         script = (WORKFLOW.parents[2] / "scripts/test-feature-combinations.sh").read_text()
         skipped = re.findall(
-            r'^run_check_in_feature_matrix \\\s*\n    "[^"]+" \\\s*\n    (cargo .+)$',
+            r'^run_check_in_ci \\\s*\n    "[^"]+" \\\s*\n    (cargo .+)$',
             script, re.MULTILINE,
         )
-        self.assertEqual(len(set(skipped)), 6)
-        self.assertEqual(len(skipped), 6)
+        self.assertEqual(len(set(skipped)), 7)
+        self.assertEqual(len(skipped), 7)
         matrix_commands = set(line.strip() for line in matrix.splitlines())
         self.assertIn('cargo test --locked -p "$crate"', matrix_commands)
         self.assertIn("for crate in marty-crypto ", matrix)
         matrix_commands.add("cargo test --locked -p marty-crypto")
-        for command in skipped:
+        biometric = "cargo check -p marty-biometrics --no-default-features --features full"
+        self.assertIn(biometric, skipped)
+        lint = self.workflow.split("  rust-lint-compat:\n", 1)[1].split(
+            "  affected-tests:\n", 1
+        )[0]
+        self.assertIn(
+            "      - name: Check full biometric inference stack\n"
+            "        run: cargo check --locked -p marty-biometrics --no-default-features --features full\n",
+            lint,
+        )
+        self.assertIn("      - rust-lint-compat\n", self.gate)
+        self.assertIn('test "$RUST_LINT_COMPAT" = success', self.gate)
+        for command in (command for command in skipped if command != biometric):
             with self.subTest(command=command):
                 self.assertIn(re.sub(r"^(cargo \w+)", r"\1 --locked", command), matrix_commands)
 

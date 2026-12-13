@@ -48,10 +48,10 @@ run_check() {
     fi
 }
 
-# Protected CI runs these exact package/feature cases in the required Feature Matrix.
-run_check_in_feature_matrix() {
-    if [[ "${MATRIX_FEATURES_COVERED:-0}" == "1" ]]; then
-        info "Covered by CI Feature Matrix: $1"
+# Protected CI runs these exact package/feature cases in required jobs.
+run_check_in_ci() {
+    if [[ "${CI_FEATURE_CHECKS_COVERED:-0}" == "1" ]]; then
+        info "Covered by required CI: $1"
         return
     fi
     run_check "$@"
@@ -102,7 +102,7 @@ run_check \
     "marty-crypto: symmetric + kdf" \
     cargo test -p marty-crypto --no-default-features --features symmetric,kdf
 
-run_check_in_feature_matrix \
+run_check_in_ci \
     "marty-crypto: default features" \
     cargo test -p marty-crypto
 
@@ -114,7 +114,7 @@ run_check \
     "marty-crypto: CRL verification without builders" \
     cargo check -p marty-crypto --no-default-features --features crl
 
-run_check_in_feature_matrix \
+run_check_in_ci \
     "marty-crypto: non-publishable local fixture support" \
     cargo test -p marty-crypto-test-support
 
@@ -139,7 +139,7 @@ run_check \
     "marty-verification: iaca + csca together" \
     cargo check -p marty-verification --no-default-features --features iaca,csca
 
-run_check_in_feature_matrix \
+run_check_in_ci \
     "marty-verification: default features" \
     cargo build -p marty-verification
 
@@ -165,11 +165,11 @@ run_check \
 # =============================================================================
 info "── marty-oid4vci ──"
 
-run_check_in_feature_matrix \
+run_check_in_ci \
     "marty-oid4vci: issuer role alone" \
     cargo check -p marty-oid4vci --no-default-features --features issuer
 
-run_check_in_feature_matrix \
+run_check_in_ci \
     "marty-oid4vci: verifier role alone" \
     cargo check -p marty-oid4vci --no-default-features --features verifier
 
@@ -224,7 +224,7 @@ run_check \
     "marty-biometrics: native + liveness" \
     cargo test -p marty-biometrics --no-default-features --features native,liveness
 
-run_check \
+run_check_in_ci \
     "marty-biometrics: full inference stack" \
     cargo check -p marty-biometrics --no-default-features --features full
 
@@ -233,7 +233,7 @@ run_check \
 # =============================================================================
 info "── marty-bindings ──"
 
-run_check_in_feature_matrix \
+run_check_in_ci \
     "marty-bindings: default features" \
     cargo check -p marty-bindings
 

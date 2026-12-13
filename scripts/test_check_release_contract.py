@@ -1264,6 +1264,7 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             self.assertIn(command, kms)
         for step in (
             "Run clippy",
+            "Check full biometric inference stack",
             "Exercise the trust-list clients",
         ):
             self.assertEqual(workflow.count(f"      - name: {step}"), 1)
@@ -1291,11 +1292,29 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         authorization = next(i for i, step in enumerate(steps) if "Authorize private fork access" in step)
         fetch = next(i for i, step in enumerate(steps) if "Fetch private Rust dependencies" in step)
         self.assertLess(authorization, fetch)
+        self.assertEqual(
+            kms.split("    strategy:\n", 1)[1].split("    env:\n", 1)[0],
+            "      fail-fast: false\n"
+            "      matrix:\n"
+            "        check: [graphs, live-signing]\n",
+        )
+        lane_conditions = {
+            "Enforce exact KMS role and public-key graphs": "matrix.check == 'graphs'",
+            "Prove issuer signing with disposable non-exportable OpenBao keys":
+                "matrix.check == 'live-signing'",
+        }
+        actual_conditions = {}
         for step in steps:
-            if "PRIVATE_FORKS_ENABLED" not in step:
-                self.assertNotIn("\n        if:", step)
+            if "PRIVATE_FORKS_ENABLED" in step:
+                continue
+            name, _, rest = step.partition("\n")
+            condition = next((line.strip() for line in rest.splitlines() if line.startswith("        if:")), "")
+            if condition:
+                actual_conditions[name.strip().removeprefix("- name: ")] = condition.removeprefix("if: ")
+        self.assertEqual(actual_conditions, lane_conditions)
         for required_step in (
             "Run clippy",
+            "Check full biometric inference stack",
             "Exercise the trust-list clients",
         ):
             step = lint.split(f"      - name: {required_step}\n", 1)[1].split(
