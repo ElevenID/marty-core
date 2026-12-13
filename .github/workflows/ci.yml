@@ -202,6 +202,8 @@ jobs:
     name: Rust Lint and Compatibility
     runs-on: ubuntu-26.04
     env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       USE_ZK_MOCK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -226,7 +228,6 @@ jobs:
         with:
           toolchain: 1.97.1
           components: clippy
-          targets: wasm32-unknown-unknown
       - name: Fetch private Rust dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -251,9 +252,6 @@ jobs:
         run: cargo clippy --locked --workspace --features test-fixtures -- -D warnings
       - name: Check full biometric inference stack
         run: cargo check --locked -p marty-biometrics --no-default-features --features full
-      - name: Check OID4VCI WASM serial fallback contract
-        shell: bash
-        run: bash scripts/test_oid4vci_wasm_serial_fallback.sh
       - name: Exercise the trust-list clients
         run: |
           cargo clippy --locked -p marty-verification --features aamva-client,eudi-client --all-targets -- -D warnings
@@ -743,6 +741,8 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       MATRIX_CARGO_TARGET_DIR: target/feature-matrix
       MATRIX_FEATURES_COVERED: "1"
       USE_ZK_MOCK: "1"
@@ -998,6 +998,11 @@ jobs:
           --test wasm_crypto_provider
           --test sd_jwt_multi_digest
           -- --nocapture
+      - name: Check OID4VCI WASM serial fallback contract
+        shell: bash
+        env:
+          USE_ZK_MOCK: "1"
+        run: bash scripts/test_oid4vci_wasm_serial_fallback.sh
 
   crypto-wasm-security:
     name: Crypto WASM Security

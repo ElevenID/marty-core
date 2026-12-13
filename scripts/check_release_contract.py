@@ -315,6 +315,12 @@ WASM_SECURITY_PRODUCTION_STEP = """      - name: Check standalone browser produc
           --target wasm32-unknown-unknown
           --no-default-features --features verifier,sd_jwt --lib"""
 
+OID4VCI_SERIAL_FALLBACK_STEP = """      - name: Check OID4VCI WASM serial fallback contract
+        shell: bash
+        env:
+          USE_ZK_MOCK: "1"
+        run: bash scripts/test_oid4vci_wasm_serial_fallback.sh"""
+
 WASM_SECURITY_TEST_COMMANDS = {
     "oid4vci-wasm-security": (
         "cargo check --locked -p marty-oid4vci --target wasm32-unknown-unknown "
@@ -323,6 +329,7 @@ WASM_SECURITY_TEST_COMMANDS = {
         "--no-default-features --features verifier,sd_jwt --test wasm_crypto_provider "
         "--test sd_jwt_multi_digest "
         "-- --nocapture",
+        "bash scripts/test_oid4vci_wasm_serial_fallback.sh",
     ),
     "crypto-wasm-security": (
         "cargo test --locked -p marty-crypto --target wasm32-unknown-unknown "
@@ -634,6 +641,15 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
                 errors.append(
                     f".github/workflows/ci.yml: {job} must check the exact standalone "
                     "production dependency graph without test feature unification"
+                )
+            serial_steps = [
+                step for step in steps if "Check OID4VCI WASM serial fallback contract" in step
+            ]
+            if (len(serial_steps) != 1
+                    or _normalized_step(serial_steps[0]) != OID4VCI_SERIAL_FALLBACK_STEP):
+                errors.append(
+                    f".github/workflows/ci.yml: {job} must run the exact OID4VCI "
+                    "serial fallback contract"
                 )
         observed_run_commands = tuple(
             command for step in steps for command in _step_run_commands(step)
