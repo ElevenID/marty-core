@@ -172,7 +172,12 @@ jobs:
           cargo test --locked -p marty-secure-storage --features serde_json/arbitrary_precision,serde_json/raw_value --lib database::tests
           cargo clippy --locked -p marty-oid4vci --no-default-features --lib -- -D warnings
           cargo test --locked -p marty-oid4vci --no-default-features --lib
-          cargo test --locked -p marty-oid4vci --lib
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            cargo test --locked -p marty-oid4vci --lib
+          else
+            # Include the integration tests once in the same default feature build.
+            env -u USE_ZK_MOCK cargo test --locked -p marty-oid4vci
+          fi
           cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,wallet --lib
           cargo test --locked -p marty-oid4vci --test sd_jwt_wallet_verified_presentation --no-default-features --features kms-only,wallet
           cargo test --locked -p marty-crypto --no-default-features --features signature-verification ed448_requires_explicit_verification_capability
@@ -760,8 +765,8 @@ jobs:
         if: matrix.shard == 'protocols'
         shell: bash
         run: |
-          # The required KMS Role and Public-Key Graphs job owns the repeated issuer,
-          # verifier and DIDComm checks, and OID4VCI lint without default features.
+          # The required KMS Role and Public-Key Graphs job also owns the full
+          # default OID4VCI suite on this source.
           USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features \
             --features kms-only,issuer,mso_mdoc,zk_mdoc --lib formats::zk_mdoc::tests:: \
             | tee "$RUNNER_TEMP/zk-mdoc-predicate-tests.log"
@@ -816,7 +821,6 @@ jobs:
             exit 1
           fi
           cargo check --locked -p marty-oid4vci --no-default-features
-          cargo test --locked -p marty-oid4vci
           cargo check --locked -p marty-oid4vci --no-default-features --features issuer
           cargo check --locked -p marty-oid4vci --no-default-features --features verifier
 
