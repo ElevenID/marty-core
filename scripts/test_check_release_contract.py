@@ -1412,6 +1412,23 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         self.assertIn(r"grep -Eq '^test result: ok\. [1-9][0-9]* passed;'", protocol)
         self.assertNotIn("test_sign_zk_mdoc_with_signer_produces_zk_mdoc", workflow)
 
+        default_ordinary = "cargo test --locked -p marty-oid4vci --lib"
+        default_full = "env -u USE_ZK_MOCK cargo test --locked -p marty-oid4vci"
+        self.assertIn(
+            '          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then\n'
+            f"            {default_ordinary}\n"
+            "          else\n"
+            "            # Include the integration tests once in the same default feature build.\n"
+            f"            {default_full}\n"
+            "          fi\n",
+            kms,
+        )
+        self.assertEqual(workflow.count(f"{default_full}\n"), 1)
+        self.assertNotIn("          cargo test --locked -p marty-oid4vci\n", protocol)
+        gate = workflow.split("\n  ci-gate:\n", 1)[1]
+        self.assertIn("      - kms-role-graphs\n", gate)
+        self.assertIn('test "$KMS_ROLE_GRAPHS" = success', gate)
+
     def test_required_wasm_job_owns_serial_fallback(self) -> None:
         workflow = self.workflow()
         step = check_release_contract.OID4VCI_SERIAL_FALLBACK_STEP
