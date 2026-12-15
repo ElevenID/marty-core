@@ -27,7 +27,10 @@ revision identifier, `version` is the bare 64-character hexadecimal SHA-256 valu
 `content_digest` retains the `sha256:` prefix.
 
 `marty-x509-verification` executes the concrete certificate policy and delegates
-generic path validation to the pinned certval fork. Marty still owns format
+generic path validation to the pinned certval fork, based on the accepted upstream
+optional-provider and trust-anchor path-length changes. Only duplicate-extension
+rejection at construction and configurable CA KeyUsage presence remain as local
+certval patches. Marty still owns format
 admission, crypto backend selection, authenticated CRL/OCSP interpretation, and
 the surrounding credential and Flow decisions.
 
@@ -92,5 +95,6 @@ The public protocol companion is
 [`ElevenID/marty-protocol-certificates`](https://github.com/ElevenID/marty-protocol-certificates/tree/feat/certificate-trust-policy).
 App and kiosk companions use `feat/certval-trust-profile-policy`; Core remains on
 `feat/certval-chain-validator`. These are review branches. A published branch or
-successful focused test does not establish production qualification or upstream
-acceptance of the certval changes.
+successful focused test does not establish production qualification. Upstream has
+accepted the optional-provider and trust-anchor path-length changes; the two
+remaining certval validation patches still require separate upstream review.

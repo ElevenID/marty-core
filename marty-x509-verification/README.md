@@ -8,8 +8,11 @@ Governed credential callers resolve the selected Marty Trust Profile through
 [`docs/certificate-trust-policy.md`](../docs/certificate-trust-policy.md).
 
 The dependency is pinned to ElevenID/rust-pki commit
-`c0913a20b45d4ef81570e91ee8aa831e71fc7745`. Default features are disabled;
-only `std` is selected. The fork makes the bundled RustCrypto callbacks optional.
+`81756f6a2fb1e13ce44406d075e4e0f9392f9faf`. Default features are disabled;
+only `std` is selected. The fork now includes upstream commit
+`fa3761ab88104e4316edaafba760a1d50de67d39`, which merged the optional-provider
+change ([#323](https://github.com/carl-wallace/rust-pki/pull/323)) and trust-anchor
+path-length correction ([#324](https://github.com/carl-wallace/rust-pki/pull/324)).
 Marty registers its own hashing and signature-verification callbacks, preserving
 algorithm parameters through a DER bridge between the two ASN.1 crate versions.
 No system/WebPKI trust roots, remote artifact retrieval, or bundled signature
@@ -30,14 +33,15 @@ constraint profiles, exact supplied-name matching, and exact-name path-length
 counting remain explicit admission rules; this change does not enable additional
 document profiles.
 
-Two compatibility gaps from the first trial are addressed in the fork:
+Two compatibility gaps from the first trial are addressed:
 
-- `require_ca_key_usage` defaults to true upstream. Marty explicitly disables the
-  presence requirement, preserving its original treatment of an absent CA
-  KeyUsage extension. A present extension must still decode and permit
+- The retained `require_ca_key_usage` fork setting defaults to true, preserving
+  upstream's requirement that intermediate CAs carry KeyUsage. Marty's compatibility
+  API disables the presence requirement; the governed API uses the selected Trust
+  Profile's explicit choice. A present extension must still decode and permit
   certificate signing.
-- An anchor with no path-length constraint leaves the caller's configured
-  initial bound in effect. Explicit anchor limits still restrict that bound.
+- The accepted upstream correction makes an anchor with no path-length constraint
+  leave the caller's configured initial bound in effect. Explicit anchor limits still restrict that bound.
   Certval's default initial bound remains 15; Marty selects 255, and the
   standalone example separately limits supplied chains to eight certificates.
 
@@ -61,7 +65,8 @@ does not replace SOD integrity, holder binding, or credential lifecycle status.
 | Responsibility | Maintained by |
 |---|---|
 | Generic path-validation sequence and signature orchestration | certval |
-| Generic CA, KeyUsage, processed-critical-extension, and duplicate-extension rules | certval |
+| Generic CA, KeyUsage, and processed-critical-extension rules | certval |
+| Configurable CA KeyUsage presence and constructor-level duplicate-extension rejection | Two remaining ElevenID certval patches |
 | Configured trust, candidate selection, supplied ordering, and document-profile admission | Marty |
 | Exact supplied-certificate time and the selected crypto backend | Marty |
 | Authenticated CRL/OCSP evidence and hard/soft policy | Marty |
@@ -81,11 +86,14 @@ general-validation rules from the adapter. The combined source remains larger
 than the original kernel.
 
 This refinement removes duplicated critical-extension policy and extension
-uniqueness machinery from Marty. It still reuses a fork: the proposed changes
-have not been accepted by the upstream maintainer. The optional-provider change
-remains on its own branch; general validation refinements are separate commits
-on a followup branch. Production adoption remains a separate decision after
-resolving the remaining compatibility and operational qualification work.
+uniqueness machinery from Marty. The optional-provider and trust-anchor path-length
+changes have been accepted upstream. The fork is based on that merged upstream
+revision and retains only two validation refinements: rejecting duplicate extension
+OIDs during certificate/trust-anchor construction and making intermediate-CA
+KeyUsage presence configurable. Both are still required by the Marty integration;
+a direct upstream dependency would currently lose the first behavior and lack the
+second setting. Production adoption remains a separate decision after resolving
+the remaining compatibility and operational qualification work.
 
 ## Earlier trial verification
 

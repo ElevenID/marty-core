@@ -146,7 +146,7 @@ dependencies = [
 [[package]]
 name = "certval"
 version = "0.2.0-rc.6"
-source = "git+https://github.com/ElevenID/rust-pki?rev=c0913a20b45d4ef81570e91ee8aa831e71fc7745#c0913a20b45d4ef81570e91ee8aa831e71fc7745"
+source = "git+https://github.com/ElevenID/rust-pki?rev=81756f6a2fb1e13ce44406d075e4e0f9392f9faf#81756f6a2fb1e13ce44406d075e4e0f9392f9faf"
 dependencies = [
  "base64ct",
  "cfg-if",
@@ -1014,7 +1014,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "pkiprocmacros"
 version = "0.1.2"
-source = "git+https://github.com/ElevenID/rust-pki?rev=c0913a20b45d4ef81570e91ee8aa831e71fc7745#c0913a20b45d4ef81570e91ee8aa831e71fc7745"
+source = "git+https://github.com/ElevenID/rust-pki?rev=81756f6a2fb1e13ce44406d075e4e0f9392f9faf#81756f6a2fb1e13ce44406d075e4e0f9392f9faf"
 dependencies = [
  "quote",
  "syn 2.0.119",
