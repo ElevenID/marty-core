@@ -2,6 +2,8 @@ name: Certval integration qualification
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ci/certval-upstream-validation-20261215]
 
 permissions:
   contents: read
