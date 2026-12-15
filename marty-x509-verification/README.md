@@ -95,6 +95,23 @@ a direct upstream dependency would currently lose the first behavior and lack th
 second setting. Production adoption remains a separate decision after resolving
 the remaining compatibility and operational qualification work.
 
+## Upstream baseline verification
+
+The [focused integration run](https://github.com/ElevenID/marty-core/actions/runs/49659193498)
+passed the reduced fork's 168 provider-only tests on Rust 1.89.0. Core's Rust
+1.97.1 checks passed 21 shared X.509 tests, 12 headless-example tests, four
+consumer-example tests, 11 certificate-policy tests, and 14 feature-boundary
+guard tests. The normal X.509 dependency graph retained the provider-only
+feature boundary.
+
+Cargo regenerated both independent example lockfiles and validated them with
+`--locked --offline` before testing. The root lockfile required only the certval
+source revision change. Fourteen shared X.509 tests requiring disposable
+OpenBao signers remain ignored. The separate 11-case external-signer chain
+target was compiled with `--no-run`; those cases were not executed. These
+focused results do not replace the normal merge and production qualification
+checks.
+
 ## Earlier trial verification
 
 The pre-policy trial passed 20 tests against the pinned fork. Fourteen existing
