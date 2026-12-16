@@ -1,1151 +1,351 @@
-name: CI
+name: Certval integration qualification
 
 on:
-  push:
-    branches: ["reviewed/**"]
-  pull_request:
-    branches: [main]
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  push:
+    branches: [ci/certval-strict-validation-20261215]
 
 permissions:
   contents: read
 
+concurrency:
+  group: certval-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
+  CORE_COMMIT: 2367855918de82bb24c5e68a9e35990e3658c39d
+  CERTVAL_COMMIT: ae732ca87f481374eb31e780e5fae80559273ca8
   CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
-  RUSTUP_TOOLCHAIN: 1.97.1
-  RUSTC_WRAPPER: sccache
-  # Incremental rustc outputs are not cacheable by sccache on ephemeral CI runners.
+  RUST_BACKTRACE: "1"
+  RUSTC_WRAPPER: ""
   CARGO_INCREMENTAL: "0"
-  SCCACHE_GHA_ENABLED: "true"
-  # CI reads the shared compiler cache; a single affected-tests PR job may
-  # write changed-code objects so follow-up commits can reuse them.
-  SCCACHE_GHA_RW_MODE: READ_ONLY
+  USE_ZK_MOCK: "1"
 
 jobs:
-  preflight:
-    name: Fast Rust Preflight
+  core-focused:
+    name: Core focused validation and lockfiles
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
     env:
-      USE_ZK_MOCK: "1"
+      RUSTUP_TOOLCHAIN: 1.97.1
+      CARGO_NET_OFFLINE: "true"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The separate validation branch's workflow checks out the actual target,
+      # preserving its original CI file for the existing policy guards.
+      - name: Check out the exact Core integration commit
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.CORE_COMMIT }}
+          path: source
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
-      - name: Verify Python versions and release-asset retention
-        run: |
-          python scripts/check_release_contract.py
-          python scripts/check_verification_feature_boundary.py
-          python -m unittest discover -s scripts -p "test_*.py"
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
           components: rustfmt
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch --manifest-path Cargo.toml --manifest-path examples/offline-chain-headless/Cargo.toml
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
-        with:
-          tool: cargo-deny@0.20.2
-      - name: Cache Cargo inputs
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-inputs-${{ hashFiles('**/Cargo.lock') }}
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Enforce Rust advisory and yank policy
-        run: cargo deny --locked --all-features check advisories --deny yanked
-      - name: Enforce independent chain example advisory and yank policy
-        run: cargo deny --manifest-path examples/offline-chain-headless/Cargo.toml --locked check advisories --deny yanked
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Check independent chain example formatting
-        run: cargo fmt --manifest-path examples/offline-chain-headless/Cargo.toml -- --check
 
-  kms-role-graphs:
-    name: KMS Role and Public-Key Graphs
-    runs-on: ubuntu-26.04
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-      USE_ZK_MOCK: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
+      - name: Verify source identity and record original hashes
+        id: identity
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, re, subprocess, tomllib
+          from pathlib import Path
+          core, certval = os.environ["CORE_COMMIT"], os.environ["CERTVAL_COMMIT"]
+          for name, value in (("CORE_COMMIT", core), ("CERTVAL_COMMIT", certval)):
+              if re.fullmatch(r"[0-9a-f]{40}", value) is None:
+                  raise SystemExit(f"{name} must be an immutable commit SHA")
+          actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if actual != core:
+              raise SystemExit("The Core checkout does not match CORE_COMMIT")
+          dependency = tomllib.loads(Path("marty-x509-verification/Cargo.toml").read_text())["dependencies"]["certval"]
+          if dependency.get("git") != "https://github.com/carl-wallace/rust-pki" or dependency.get("rev") != certval:
+              raise SystemExit("Core's certval dependency does not match the reviewed upstream commit")
+          paths = [
+              "Cargo.lock", "examples/offline-chain-headless/Cargo.lock",
+              "examples/offline-chain-consumer/Cargo.lock",
+              "marty-x509-verification/Cargo.toml", ".github/scripts/private-forks.py",
+              ".github/workflows/ci.yml",
+          ]
+          baseline = {
+              "core_commit": actual, "certval_commit": certval,
+              "sha256": {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},
+          }
+          (Path(os.environ["RUNNER_TEMP"]) / "certval-baseline.json").write_text(json.dumps(baseline, indent=2, sort_keys=True) + "\n")
+          PY
+
+      - name: Check the original verification boundary
+        id: boundary
+        run: python scripts/check_verification_feature_boundary.py
+      - name: Test the existing verification boundary guard
+        id: boundary_tests
+        run: python -m unittest discover -s scripts -p test_check_verification_feature_boundary.py
+
+      - name: Authorize private dependency fetch without credentials
+        id: private_check
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
         run: |
           python .github/scripts/private-forks.py check
           printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-          components: clippy
-      - name: Fetch private Rust dependencies
+      - name: Fetch only the consistent root lock with the existing helper
+        id: private_fetch
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Cache Cargo inputs
+        run: python .github/scripts/private-forks.py fetch --manifest-path Cargo.toml
+      - name: Fetch the root lock anonymously when private mode is disabled
+        id: anonymous_fetch
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        env:
+          CARGO_NET_OFFLINE: "false"
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: cargo fetch --locked --manifest-path Cargo.toml
+
+      # Cargo itself writes necessary standalone lock changes. Existing compatible
+      # locked versions are retained. Some public registry versions differ from the root
+      # lock, so these steps may download them. Private sources were fetched above;
+      # no source credential exists in these steps. Builds remain offline.
+      - name: Validate the root lock offline without changing it
+        id: root_lock
+        run: |
+          cargo metadata --locked --offline --format-version 1 --manifest-path Cargo.toml > /dev/null
+          git diff --exit-code -- Cargo.lock
+      - name: Refresh and validate the headless example lock
+        id: headless_lock
+        env:
+          CARGO_NET_OFFLINE: "false"
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_ASKPASS: ""
+        run: |
+          cargo metadata --format-version 1 --manifest-path examples/offline-chain-headless/Cargo.toml > /dev/null
+          cargo metadata --locked --offline --format-version 1 --manifest-path examples/offline-chain-headless/Cargo.toml > /dev/null
+      - name: Refresh and validate the consumer example lock
+        id: consumer_lock
+        env:
+          CARGO_NET_OFFLINE: "false"
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_ASKPASS: ""
+        run: |
+          cargo metadata --format-version 1 --manifest-path examples/offline-chain-consumer/Cargo.toml > /dev/null
+          cargo metadata --locked --offline --format-version 1 --manifest-path examples/offline-chain-consumer/Cargo.toml > /dev/null
+
+      - name: Verify the provider-only production feature graph
+        id: feature_graph
+        run: |
+          features="$(cargo tree --locked --offline -p marty-x509-verification -e features,no-dev)"
+          if grep -Eq 'certval feature "(default|rustcrypto|remote|webpki|rsa|eddsa|pqc|sha1_sig)"|ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"' <<<"$features"; then
+            echo "::error::The X.509 graph enabled a prohibited crypto or trust feature"
+            exit 1
+          fi
+      - name: Test shared X.509 verification
+        id: x509_tests
+        run: cargo test --locked --offline -p marty-x509-verification
+      - name: Test the independent headless example
+        id: headless_tests
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/source/target/offline-chain-headless
+        run: cargo test --locked --offline --manifest-path examples/offline-chain-headless/Cargo.toml
+      - name: Test the independent consumer example
+        id: consumer_tests
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/source/target/offline-chain-consumer
+        run: cargo test --locked --offline --manifest-path examples/offline-chain-consumer/Cargo.toml
+      - name: Test Core certificate trust policy
+        id: policy_tests
+        run: cargo test --locked --offline -p marty-verification --lib certificate_policy
+      - name: Test the shared attestation and status certificate helper
+        id: attestation_tests
+        run: cargo test --locked --offline -p marty-verification --lib key_attestation
+      - name: Test existing key-attestation policy behavior
+        id: attestation_behavior
+        run: cargo test --locked --offline -p marty-verification --test key_attestation_behavior
+      - name: Compile external-signer chain tests without running them
+        id: chain_compile
+        # All 11 cases require disposable OpenBao Transit and scoped signers.
+        run: cargo test --locked --offline -p marty-verification --features test-fixtures --test chain_validation_tests --no-run
+
+      - name: Check formatting of the changed Rust files
+        id: formatting
+        run: |
+          rustfmt --edition 2021 --check marty-x509-verification/src/chain.rs marty-x509-verification/src/policy.rs marty-verification/src/certificate_policy.rs marty-verification/src/key_attestation.rs marty-verification/tests/chain_validation_tests.rs
+
+      - name: Record outcomes and collect only lockfiles
+        if: always()
+        working-directory: ${{ github.workspace }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          IDENTITY_OUTCOME: ${{ steps.identity.outcome }}
+          BOUNDARY_OUTCOME: ${{ steps.boundary.outcome }}
+          BOUNDARY_TESTS_OUTCOME: ${{ steps.boundary_tests.outcome }}
+          PRIVATE_CHECK_OUTCOME: ${{ steps.private_check.outcome }}
+          PRIVATE_FETCH_OUTCOME: ${{ steps.private_fetch.outcome }}
+          ANONYMOUS_FETCH_OUTCOME: ${{ steps.anonymous_fetch.outcome }}
+          ROOT_LOCK_OUTCOME: ${{ steps.root_lock.outcome }}
+          HEADLESS_LOCK_OUTCOME: ${{ steps.headless_lock.outcome }}
+          CONSUMER_LOCK_OUTCOME: ${{ steps.consumer_lock.outcome }}
+          FEATURE_GRAPH_OUTCOME: ${{ steps.feature_graph.outcome }}
+          X509_TESTS_OUTCOME: ${{ steps.x509_tests.outcome }}
+          HEADLESS_TESTS_OUTCOME: ${{ steps.headless_tests.outcome }}
+          CONSUMER_TESTS_OUTCOME: ${{ steps.consumer_tests.outcome }}
+          POLICY_TESTS_OUTCOME: ${{ steps.policy_tests.outcome }}
+          CHAIN_COMPILE_OUTCOME: ${{ steps.chain_compile.outcome }}
+          ATTESTATION_TESTS_OUTCOME: ${{ steps.attestation_tests.outcome }}
+          ATTESTATION_BEHAVIOR_OUTCOME: ${{ steps.attestation_behavior.outcome }}
+          FORMATTING_OUTCOME: ${{ steps.formatting.outcome }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, shutil
+          from pathlib import Path
+          source = Path(os.environ["GITHUB_WORKSPACE"]) / "source"
+          temporary = Path(os.environ["RUNNER_TEMP"])
+          destination = temporary / "certval-lock-evidence"
+          destination.mkdir(parents=True, exist_ok=True)
+          baseline_path = temporary / "certval-baseline.json"
+          baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else {}
+          outcomes = {k.removesuffix("_OUTCOME").lower(): v for k, v in os.environ.items() if k.endswith("_OUTCOME")}
+          locks = [
+              ("Cargo.lock", "root_lock", "validated_locked_without_changes"),
+              ("examples/offline-chain-headless/Cargo.lock", "headless_lock", "cargo_metadata_then_locked_offline_validation"),
+              ("examples/offline-chain-consumer/Cargo.lock", "consumer_lock", "cargo_metadata_then_locked_offline_validation"),
+          ]
+          evidence = {}
+          for relative, step, operation in locks:
+              path = source / relative
+              record = {
+                  "present": path.is_file(), "operation": operation,
+                  "operation_outcome": outcomes.get(step, "unknown"),
+                  "original_sha256": baseline.get("sha256", {}).get(relative),
+              }
+              if path.is_file():
+                  record["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                  record["changed"] = record["sha256"] != record["original_sha256"]
+                  target = destination / relative
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(path, target)
+              evidence[relative] = record
+          required = ["identity", "boundary", "boundary_tests", "root_lock", "headless_lock", "consumer_lock",
+                      "feature_graph", "x509_tests", "headless_tests", "consumer_tests", "policy_tests", "attestation_tests", "attestation_behavior", "chain_compile", "formatting"]
+          receipt = {
+              "schema": 1, "workflow_run": os.environ["GITHUB_RUN_ID"], "workflow_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "workflow_commit": os.environ["GITHUB_SHA"], "expected_core_commit": os.environ["CORE_COMMIT"],
+              "expected_certval_commit": os.environ["CERTVAL_COMMIT"], "rust_toolchain": "1.97.1",
+              "original_source": baseline, "step_outcomes": outcomes, "lockfiles": evidence,
+              "lock_generation_complete": all(outcomes.get(s) == "success" for s in ("root_lock", "headless_lock", "consumer_lock")),
+              "core_focused_checks_passed": all(outcomes.get(s) == "success" for s in required),
+              "chain_validation_tests": {"mode": "compile_only", "tests_executed": False,
+                  "reason": "All 11 cases require disposable OpenBao Transit and scoped signers"},
+              "scope": "Focused qualification only; does not replace integration branch CI gates",
+              "artifact_note": "A failed or skipped lock operation means that lockfile is diagnostic evidence, not a validated generated result.",
+          }
+          (destination / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          PY
+
+      - name: Upload lockfiles and the outcome receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
+          name: certval-core-lockfiles-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-inputs-${{ hashFiles('**/Cargo.lock') }}
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Enforce exact KMS role and public-key graphs
-        shell: bash
-        run: |
-          cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc
-          cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,sd_jwt,mso_mdoc \
-            --test sd_jwt_structural_boundaries \
-            --test sd_jwt_managed_claim_boundaries \
-            --test sd_jwt_vc_conformance
-          cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc \
-            --test remote_jwt_vc_boundary \
-            --test signing_payload_semantics
-          cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,verifier,jwt_vc_json,sd_jwt
-          cargo test --locked -p marty-oid4vci --test sd_jwt_verifier_policy --no-default-features --features kms-only,verifier,sd_jwt
-          cargo test --locked -p marty-oid4vci --test sd_jwt_multi_digest --no-default-features --features kms-only,verifier,sd_jwt,serde_json/arbitrary_precision,serde_json/raw_value
-          cargo test --locked -p marty-crypto --no-default-features --features serde_json/arbitrary_precision,serde_json/raw_value --lib strict_json::tests
-          cargo test --locked -p marty-secure-storage --features serde_json/arbitrary_precision,serde_json/raw_value --lib database::tests
-          cargo clippy --locked -p marty-oid4vci --no-default-features --lib -- -D warnings
-          cargo test --locked -p marty-oid4vci --no-default-features --lib
-          cargo test --locked -p marty-oid4vci --lib
-          cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,wallet --lib
-          cargo test --locked -p marty-oid4vci --test sd_jwt_wallet_verified_presentation --no-default-features --features kms-only,wallet
-          cargo test --locked -p marty-crypto --no-default-features --features signature-verification ed448_requires_explicit_verification_capability
-          cargo test --locked -p marty-crypto --no-default-features --features ed448-verification ed448::tests
-          cargo test --locked -p marty-emrtd-issuance
-          cargo check --locked -p marty-verification --no-default-features --features kms-only,ephemeral-session-keys --lib
-          cargo test --locked -p marty-verification --test open_badges_conformance --no-default-features --features kms-only
-          cargo check --locked -p marty-didcomm --no-default-features --features kms-only,did_key,did_web,did_peer,did_jwk
-          kms_ecdsa_verification_tree="$(cargo tree --locked -p marty-crypto --no-default-features --features kms-only,ecdsa-verification -e features,no-dev)"
-          kms_issuer_tree="$(cargo tree --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc -e features,no-dev)"
-          kms_csca_tree="$(cargo tree --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi -e features,no-dev)"
-          kms_public_tree="$(cargo tree --locked -p marty-crypto --no-default-features --features kms-only,jwk -e features,no-dev)"
-          kms_didcomm_public_tree="$(cargo tree --locked -p marty-didcomm --no-default-features --features kms-only,did_jwk -e features,no-dev)"
-          kms_emrtd_tree="$(cargo tree --locked -p marty-emrtd-issuance -e features,no-dev)"
-          kms_x509_tree="$(cargo tree --locked -p marty-x509-verification -e features,no-dev)"
-          if grep -Eq 'certval feature "(default|rustcrypto|remote|webpki|rsa|eddsa|pqc|sha1_sig)"|ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"' <<<"$kms_x509_tree"; then
-            printf '%s\n' "$kms_x509_tree"
-            exit 1
-          fi
-          if grep -Eq 'ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"|marty-crypto feature "ecdsa-local-signing"' <<<"$kms_ecdsa_verification_tree" || grep -Eq 'ecdsa feature "signing"|(p256|p384|p521|k256) feature "ecdsa"|ed448-goldilocks-plus|marty-crypto feature "(ecdsa|eddsa)-local-signing"|ssi-(crypto|jwk) feature "(ed25519|secp256r1|secp256k1|secp384r1)"|jsonwebtoken feature "(rust_crypto|aws_lc_rs)"|sd-jwt-rs feature "verifier"' <<<"$kms_issuer_tree"; then
-            printf '%s\n%s\n' "$kms_ecdsa_verification_tree" "$kms_issuer_tree"
-            exit 1
-          fi
-          if grep -Eq '(^| )pkcs5( |$)|pkcs5 feature "pbes2"|(p256|p384|p521) feature "(default|ecdsa|ecdh|pem|pkcs8)"|ed25519-dalek feature "(default|rand_core|pem|pkcs8)"|cms feature "builder"|x509-cert feature "builder"|pkcs8 feature "encryption"' <<<"$kms_public_tree$kms_didcomm_public_tree$kms_issuer_tree"; then
-            printf '%s\n%s\n%s\n' "$kms_public_tree" "$kms_didcomm_public_tree" "$kms_issuer_tree"
-            exit 1
-          fi
-          if grep -Eq 'ed448-goldilocks-plus feature "(default|pkcs8|serde|signing|std)"' <<<"$kms_csca_tree"; then
-            printf '%s\n' "$kms_csca_tree"
-            exit 1
-          fi
-          if grep -Eq 'marty-crypto feature "(default|keygen|ecdsa-local-signing|rsa-local-signing|private-key-codec|sod-builder)"|cms feature "builder"|x509-cert feature "builder"|p256 feature "(default|ecdsa|ecdh|pem|pkcs8)"' <<<"$kms_emrtd_tree"; then
-            printf '%s\n' "$kms_emrtd_tree"
-            exit 1
-          fi
-      - name: Prove issuer signing with disposable non-exportable OpenBao keys
-        shell: bash
-        run: bash scripts/test_remote_issuer_live_kms.sh
+            ${{ runner.temp }}/certval-lock-evidence/Cargo.lock
+            ${{ runner.temp }}/certval-lock-evidence/examples/offline-chain-headless/Cargo.lock
+            ${{ runner.temp }}/certval-lock-evidence/examples/offline-chain-consumer/Cargo.lock
+            ${{ runner.temp }}/certval-lock-evidence/receipt.json
+          if-no-files-found: error
+          retention-days: 7
 
-  rust-lint-compat:
-    name: Rust Lint and Compatibility
+  certval-provider:
+    name: Certval provider-only tests on MSRV
     runs-on: ubuntu-26.04
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-      USE_ZK_MOCK: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+    timeout-minutes: 30
+    defaults:
+      run:
         shell: bash
+        working-directory: certval-source
+    env:
+      RUSTUP_TOOLCHAIN: 1.89.0
+    steps:
+      - name: Fetch the exact public upstream commit without credentials
+        id: checkout
         working-directory: ${{ github.workspace }}
+        env:
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_ASKPASS: ""
         run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
+          [[ "$CERTVAL_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git init certval-source
+          git -C certval-source remote add origin https://github.com/carl-wallace/rust-pki.git
+          git -C certval-source -c credential.helper= -c http.followRedirects=false fetch --depth 1 origin "$CERTVAL_COMMIT"
+          git -C certval-source checkout --detach FETCH_HEAD
+          test "$(git -C certval-source rev-parse HEAD)" = "$CERTVAL_COMMIT"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          toolchain: 1.97.1
-          components: clippy
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch --manifest-path Cargo.toml --manifest-path examples/offline-chain-headless/Cargo.toml
-      - name: Cache Cargo inputs
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-inputs-${{ hashFiles('**/Cargo.lock') }}
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Run clippy
-        run: cargo clippy --locked --workspace --features test-fixtures -- -D warnings
-      - name: Check full biometric inference stack
-        run: cargo check --locked -p marty-biometrics --no-default-features --features full
-      - name: Exercise the trust-list clients
+          toolchain: 1.89.0
+      - name: Check accepted upstream provider-only feature isolation
+        id: isolation
+        # Matches upstream test-external-crypto at fa3761ab88104e4316edaafba760a1d50de67d39.
         run: |
-          cargo clippy --locked -p marty-verification --features aamva-client,eudi-client --all-targets -- -D warnings
-          cargo test --locked -p marty-verification --features aamva-client,eudi-client --lib
-          cargo test --locked -p marty-verification --no-default-features --features kms-only,python --lib bindings::chain::clock_tests
-      - name: Qualify the isolated headless verifier consumer
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --locked -p marty-headless-verifier
-          cargo build --locked -p marty-headless-verifier
-          bundle="$RUNNER_TEMP/headless-consumer"
-          mkdir -p "$bundle/bin" "$bundle/samples"
-          cp target/debug/marty-headless-verify "$bundle/bin/"
-          cp marty-headless-verifier/samples/*.json "$bundle/samples/"
-          cp marty-headless-verifier/scripts/acceptance.sh "$bundle/"
-          bash "$bundle/acceptance.sh" "$bundle"
-
-      - name: Qualify the independent offline-chain headless example
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: target/offline-chain-headless
-        run: |
-          cargo test --locked --manifest-path examples/offline-chain-headless/Cargo.toml
-          cargo clippy --locked --manifest-path examples/offline-chain-headless/Cargo.toml --all-targets -- -D warnings
-
-  affected-tests:
-    name: Affected Rust Tests
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-26.04
-    env:
-      # One trusted writer per PR avoids duplicate uploads from parallel lanes.
-      SCCACHE_GHA_RW_MODE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && 'READ_WRITE' || 'READ_ONLY' }}
-      USE_ZK_MOCK: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Select affected packages and reverse dependencies
-        id: affected
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/ci_affected_packages.py --base "$BASE_SHA" --head "$HEAD_SHA"
-      - name: Test the workspace after root dependency changes
-        if: steps.affected.outputs.all == 'true'
-        run: |
-          cargo test --locked --workspace --exclude marty-zkp --exclude marty-bindings --features test-fixtures
-          # The required lint/compat job already runs the exact EUDI client test.
-          cargo test --locked -p marty-bindings --no-default-features
-          cargo test --locked -p marty-zkp
-      - name: Test affected packages first
-        if: steps.affected.outputs.has_packages == 'true'
-        shell: bash
-        env:
-          PACKAGES: ${{ steps.affected.outputs.packages }}
-        run: |
-          for package in $PACKAGES; do
-            case "$package" in
-              marty-bindings)
-                cargo test --locked -p marty-bindings --no-default-features
-                ;;
-              marty-zkp)
-                cargo test --locked -p marty-zkp
-                ;;
-              *)
-                cargo test --locked -p "$package"
+          features="$(cargo tree -p certval --no-default-features --features std,revocation --depth 0 --prefix none --format '{f}')"
+          if [[ ",${features}," == *",rustcrypto,"* ]]; then
+            echo "::error::Provider-only tests unexpectedly enable rustcrypto"
+            exit 1
+          fi
+          normal_dependencies="$(cargo tree -p certval --no-default-features --features std,revocation --edges normal --prefix none --format '{p}')"
+          while read -r dependency_name dependency_details; do
+            case "$dependency_name" in
+              p256|p384|p521|ecdsa|rsa|ed25519-dalek|ml-dsa|slh-dsa)
+                echo "::error::Unexpected bundled dependency: $dependency_name"
+                exit 1
                 ;;
             esac
-          done
-      - name: Exercise private-key and session security boundaries
-        if: steps.affected.outputs.all == 'true' || contains(steps.affected.outputs.packages, 'marty-crypto') || contains(steps.affected.outputs.packages, 'marty-verification') || contains(steps.affected.outputs.packages, 'marty-iso18013') || contains(steps.affected.outputs.packages, 'marty-bindings') || contains(steps.affected.outputs.packages, 'marty-didcomm')
-        run: |
-          cargo test --locked -p marty-crypto --no-default-features --features bbs-verification,ecdh,signature-verification,jwk,kdf,ocsp,crl,public-key-codec,symmetric,emrtd-compat
-          cargo test --locked -p marty-crypto-test-support
-          cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib
-          cargo test --locked -p marty-iso18013 --no-default-features --features session-protocol
-          cargo test --locked -p marty-iso18013 --no-default-features --features python --lib python_module_name_coexists_with_session_conformance_alias
-          cargo test --locked -p marty-bindings --no-default-features --features ephemeral-session-keys
-          cargo test --locked -p marty-bindings --no-default-features --features didcomm-encrypted-envelope encrypted_envelope_module_exposes_anoncrypt_only
-          cargo test --locked -p marty-didcomm --no-default-features --features did_key,did_web,did_peer,did_jwk,encrypted-envelope
-      - name: Smoke marty-oid4vci benchmarks
-        if: steps.affected.outputs.all == 'true' || contains(steps.affected.outputs.packages, 'marty-oid4vci')
-        run: cargo test --locked -p marty-oid4vci --benches --no-run
-      - name: Record non-Rust-only change
-        if: steps.affected.outputs.all != 'true' && steps.affected.outputs.has_packages != 'true'
-        run: echo "No Rust package tests are needed for the affected-first lane."
-
-  zkp-native-security:
-    name: Native ZKP Security Boundary
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
+          done <<< "$normal_dependencies"
+      - name: Run provider-only library and integration tests
+        id: tests
+        run: cargo test -p certval --no-default-features --features std,revocation --lib --tests
+      - name: Write the public upstream qualification receipt
+        if: always()
         working-directory: ${{ github.workspace }}
         env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Install native cryptography dependencies
-        run: sudo apt-get update && sudo apt-get install --yes binutils cmake libbenchmark-dev libgtest-dev libssl-dev libzstd-dev zlib1g-dev
-      - name: Test vendored Longfellow security regressions
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          ISOLATION_OUTCOME: ${{ steps.isolation.outcome }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
         run: |
-          set -euo pipefail
-          cmake -S marty-zkp/vendor/longfellow-zk/lib -B target/longfellow-parser-test -DCMAKE_BUILD_TYPE=Release
-          cmake --build target/longfellow-parser-test --target host_decoder_test mdoc_parser_test mdoc_zk_test mso2_test --parallel 2
-          require_gtest_count() {
-            local binary="$1" expected="$2" log="$3"
-            "$binary" --gtest_color=no 2>&1 | tee "$log"
-            grep -Fq "[  PASSED  ] $expected tests." "$log"
-            if grep -Fq "[  SKIPPED ]" "$log"; then
-              return 1
-            fi
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          source = Path(os.environ["GITHUB_WORKSPACE"]) / "certval-source"
+          actual = None
+          if os.environ["CHECKOUT_OUTCOME"] == "success":
+              actual = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+          receipt = {
+              "schema": 1, "workflow_run": os.environ["GITHUB_RUN_ID"], "workflow_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "expected_certval_commit": os.environ["CERTVAL_COMMIT"], "actual_certval_commit": actual,
+              "rust_toolchain": "1.89.0", "features": ["std", "revocation"], "default_features": False,
+              "checkout_outcome": os.environ["CHECKOUT_OUTCOME"], "feature_isolation_outcome": os.environ["ISOLATION_OUTCOME"],
+              "tests_outcome": os.environ["TESTS_OUTCOME"],
+              "sha256": {p: hashlib.sha256((source / p).read_bytes()).hexdigest()
+                         for p in ("Cargo.lock", "certval/Cargo.toml") if (source / p).is_file()},
           }
-          require_gtest_count target/longfellow-parser-test/cbor/host_decoder_test 12 target/host_decoder_test.log
-          require_gtest_count target/longfellow-parser-test/circuits/mdoc/mdoc_parser_test 9 target/mdoc_parser_test.log
-          require_gtest_count target/longfellow-parser-test/circuits/mdoc/mdoc_zk_test 11 target/mdoc_zk_test.log
-          require_gtest_count target/longfellow-parser-test/circuits/cbor_parser/mso2_test 4 target/mso2_test.log
-      - name: Test the real verifier and registered circuit identity
-        run: cargo test --locked -p marty-zkp --no-default-features --features verifier --test circuit_identity
-      - name: Document the verifier-only API without prover links
-        run: RUSTDOCFLAGS="-D warnings" USE_ZK_MOCK=1 cargo doc --locked -p marty-zkp --no-default-features --features verifier --no-deps
-      - name: Prove verifier-only archives exclude prover machinery
-        shell: bash
-        run: |
-          archive="$(find target/debug/build -name liblongfellow_zk.a -print -quit)"
-          test -n "$archive"
-          symbols="$(nm -C "$archive")"
-          if grep -Eq 'generate_circuit|run_mdoc_prover|CompilerBackend|SecureRandomEngine|ZkProver|Mdoc(Hash|Signature)Witness' <<<"$symbols"; then
-            printf '%s\n' "$symbols"
-            exit 1
-          fi
-      - name: Exercise a real prove and verify round trip
-        run: |
-          cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance round_trip_age_over_18
-          cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance prove_rejects_wrong_birth_date_witness
-      - name: Fetch public target inputs for offline Android cross-link
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        run: cargo fetch --locked
-      - name: Cross-link the real prover for all packaged Android ABIs
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK unavailable}}"
-          ndk_root="$sdk_root/ndk/28.2.13676358"
-          if [[ ! -f "$ndk_root/source.properties" ]]; then
-            "$sdk_root/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
-          fi
-          rustup target add --toolchain 1.97.1 armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
-          python3 scripts/check_zkp_android_crosslink.py --ndk-root "$ndk_root"
-      - name: Reject mock cryptography in release builds
-        shell: bash
-        run: |
-          if USE_ZK_MOCK=1 cargo check --locked --release -p marty-zkp --no-default-features --features verifier; then
-            exit 1
-          fi
-
-  platform-tests:
-    name: Platform Tests (ubuntu-26.04)
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+          (Path(os.environ["RUNNER_TEMP"]) / "certval-provider-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          PY
+      - name: Upload only the public upstream qualification receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Cache Cargo inputs
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-inputs-${{ hashFiles('**/Cargo.lock') }}
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
-        with:
-          tool: cargo-nextest@0.9.143
-      - name: Require reproducible release sources
-        shell: bash
-        run: |
-          test -f Cargo.lock
-          test -f marty-test-wallet/Cargo.toml
-          cargo metadata --locked --no-deps --format-version 1 >/dev/null
-      - name: Run workspace tests with build reuse
-        run: >-
-          cargo nextest run --locked --workspace
-          --exclude marty-zkp --exclude marty-bindings
-          --features test-fixtures
-      - name: Retain Rust documentation tests
-        run: >-
-          cargo test --locked --doc --workspace
-          --exclude marty-zkp --exclude marty-bindings
-          --features test-fixtures
-      - name: Run marty-zkp tests
-        env:
-          USE_ZK_MOCK: "1"
-        run: cargo test --locked -p marty-zkp
-
-  security:
-    name: Rust and Python Security
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: marty-biometrics/pyproject.toml
-      - name: Install checksum-pinned Linux audit tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]]
-          scratch=$(mktemp -d "$RUNNER_TEMP/core-audit-install.XXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
-          tools_dir="$RUNNER_TEMP/marty-audit-tools"
-          mkdir -p "$tools_dir"
-
-          install_tool() {
-            local url="$1" digest="$2" member="$3"
-            local tool="${member##*/}"
-            curl --fail --silent --show-error --location --proto '=https' \
-              --retry 3 --max-time 60 --output "$scratch/archive" "$url"
-            printf '%s  %s\n' "$digest" "$scratch/archive" | sha256sum --check --status
-            tar --extract --to-stdout --file "$scratch/archive" -- "$member" > "$scratch/$tool"
-            install -m 0755 "$scratch/$tool" "$tools_dir/$tool"
-          }
-
-          install_tool \
-            'https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz' \
-            4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811 \
-            'cargo-audit-x86_64-unknown-linux-musl-v0.23.0/cargo-audit'
-          install_tool \
-            'https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz' \
-            f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c \
-            'cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny'
-
-          printf '%s\n' "$tools_dir" >> "$GITHUB_PATH"
-      - name: Install Python security tools
-        run: python -m pip install --disable-pip-version-check 'bandit[toml]' safety
-      - name: Run cargo-audit
-        continue-on-error: true
-        run: cargo audit
-      - name: Run cargo-deny
-        continue-on-error: true
-        run: cargo deny check
-      - name: Run Bandit
-        continue-on-error: true
-        run: bandit -r marty-biometrics/python/marty_biometrics/
-      - name: Run Python dependency safety check
-        continue-on-error: true
-        working-directory: marty-biometrics
-        run: safety check
-
-  feature-matrix:
-    name: Feature Matrix (${{ matrix.shard }})
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [crates, protocols]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-          components: clippy
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Exercise crate features
-        if: matrix.shard == 'crates'
-        shell: bash
-        run: |
-          for crate in marty-crypto marty-emrtd-issuance marty-status marty-secure-storage; do
-            cargo test --locked -p "$crate" --no-default-features
-            cargo test --locked -p "$crate"
-          done
-          cargo test --locked -p marty-crypto --no-default-features --features bbs-verification,ecdh,signature-verification,jwk,kdf,ocsp,crl,public-key-codec,symmetric
-          cargo test --locked -p marty-crypto-test-support
-          cargo test --locked -p marty-bindings --no-default-features
-          cargo test --locked -p marty-bindings --no-default-features --features ephemeral-session-keys ephemeral_session_module_exports_only_opaque_session_crypto
-          cargo test --locked -p marty-bindings --no-default-features --features didcomm-encrypted-envelope encrypted_envelope_module_exposes_anoncrypt_only
-          cargo check --locked -p marty-bindings
-      - name: Exercise protocol features
-        if: matrix.shard == 'protocols'
-        run: |
-          cargo build --locked -p marty-verification --no-default-features
-          cargo build --locked -p marty-verification
-          cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib
-          # The required KMS Role and Public-Key Graphs job owns the repeated issuer,
-          # verifier and DIDComm checks, and OID4VCI lint without default features.
-          cargo check --locked -p marty-verification --no-default-features --features kms-only,python,iaca,csca,eudi
-          USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,mso_mdoc,zk_mdoc --lib formats::zk_mdoc::tests::test_sign_zk_mdoc_with_signer_produces_zk_mdoc -- --exact
-          USE_ZK_MOCK=1 cargo test --locked -p marty-oid4vci --no-default-features --features verifier,zk_mdoc --lib
-          USE_ZK_MOCK=1 cargo clippy --locked -p marty-oid4vci --no-default-features --features verifier,zk_mdoc --lib -- -D warnings
-          cargo test --locked -p marty-didcomm --no-default-features --features did_key,did_web,did_peer,did_jwk,encrypted-envelope
-          cargo check --locked -p marty-bindings --no-default-features --features kms-only,extension-module
-          if cargo check --locked -p marty-crypto --no-default-features --features kms-only,keygen; then exit 1; fi
-          if cargo check --locked -p marty-verification --no-default-features --features kms-only,local-key-operations; then exit 1; fi
-          if cargo check --locked -p marty-oid4vci --no-default-features --features local-key-operations; then exit 1; fi
-          if cargo check --locked -p marty-oid4vci --no-default-features --features kms-only,holder-key-operations; then exit 1; fi
-          if cargo check --locked -p marty-bindings --no-default-features --features kms-only,local-key-operations; then exit 1; fi
-          if cargo check --locked -p marty-didcomm --no-default-features --features kms-only,local-key-operations; then exit 1; fi
-          for package in marty-verification marty-bindings; do
-            default_crypto_tree="$(cargo tree --locked -p "$package" -e features,no-dev -i marty-crypto)"
-            if grep -Eq 'marty-crypto feature "(default|full|cert-builder|crl-builder|keygen|sod-builder)"' <<<"$default_crypto_tree"; then
-              printf '%s\n' "$default_crypto_tree"
-              exit 1
-            fi
-          done
-          kms_didcomm_tree="$(cargo tree --locked -p marty-bindings --no-default-features --features kms-only,extension-module -e features,no-dev -i marty-didcomm)"
-          kms_bindings_tree="$(cargo tree --locked -p marty-bindings --no-default-features --features kms-only,extension-module -e features,no-dev)"
-          if grep -Eq 'marty-didcomm feature "(default|encrypted-envelope|local-key-operations)"' <<<"$kms_didcomm_tree" || grep -Eq '(^| )affinidi-messaging-didcomm( |$)' <<<"$kms_bindings_tree"; then
-            printf '%s\n%s\n' "$kms_didcomm_tree" "$kms_bindings_tree"
-            exit 1
-          fi
-          for package_and_features in \
-            "marty-verification:kms-only,python,iaca,csca,eudi" \
-            "marty-bindings:kms-only,extension-module"; do
-            package="${package_and_features%%:*}"
-            features="${package_and_features#*:}"
-            kms_crypto_tree="$(cargo tree --locked -p "$package" --no-default-features --features "$features" -e features,no-dev -i marty-crypto)"
-            if grep -Eq 'marty-crypto feature "(default|full|bbs|cert-builder|crl-builder|ecdsa-local-signing|eddsa-local-signing|keygen|pkcs12|private-key-codec|rsa-local-signing|serialization|sod-builder)"' <<<"$kms_crypto_tree"; then
-              printf '%s\n' "$kms_crypto_tree"
-              exit 1
-            fi
-          done
-          kms_oid4vci_isomdl_tree="$(cargo tree --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc -e features,no-dev -i isomdl)"
-          kms_oid4vci_sd_jwt_tree="$(cargo tree --locked -p marty-oid4vci --no-default-features --features kms-only,issuer,jwt_vc_json,sd_jwt,mso_mdoc -e features,no-dev -i sd-jwt-rs)"
-          if grep -Eq 'isomdl feature "(default|issuer-local-signing|session-key-agreement|cli)"' <<<"$kms_oid4vci_isomdl_tree" || grep -Eq 'sd-jwt-rs feature "(default|issuer-local|holder)"' <<<"$kms_oid4vci_sd_jwt_tree"; then
-            printf '%s\n%s\n' "$kms_oid4vci_isomdl_tree" "$kms_oid4vci_sd_jwt_tree"
-            exit 1
-          fi
-          kms_oid4vci_verifier_tree="$(cargo tree --locked -p marty-oid4vci --no-default-features --features kms-only,verifier,jwt_vc_json,sd_jwt -e features,no-dev)"
-          if grep -Eq '(^| )isomdl( |$)|(sd-jwt-rs feature "(default|issuer-local|holder)")' <<<"$kms_oid4vci_verifier_tree"; then
-            printf '%s\n' "$kms_oid4vci_verifier_tree"
-            exit 1
-          fi
-          if grep -Eq 'isomdl feature "(default|issuer-local-signing|session-key-agreement|cli)"|sd-jwt-rs feature "(default|issuer-local|holder)"' <<<"$kms_bindings_tree"; then
-            printf '%s\n' "$kms_bindings_tree"
-            exit 1
-          fi
-          cargo test --locked -p marty-verification --features test-fixtures
-          cargo check --locked -p marty-oid4vci --no-default-features
-          cargo test --locked -p marty-oid4vci
-          cargo check --locked -p marty-oid4vci --no-default-features --features issuer
-          cargo check --locked -p marty-oid4vci --no-default-features --features verifier
-
-  feature-combinations:
-    name: Feature Combinations
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-      MATRIX_CARGO_TARGET_DIR: target/feature-matrix
-      MATRIX_FEATURES_COVERED: "1"
-      USE_ZK_MOCK: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Run critical feature combinations
-        run: bash ./scripts/test-feature-combinations.sh
-
-  python-tests:
-    name: Python Tests (ubuntu-26.04)
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    defaults:
-      run:
-        working-directory: marty-biometrics
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Set up Python 3.11
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.11"
-      - name: Test Python 3.11 on Unix
-        run: |
-          python -m venv .venv-3.11
-          .venv-3.11/bin/python -m pip install --disable-pip-version-check 'maturin[patchelf]' pytest
-          VIRTUAL_ENV="$PWD/.venv-3.11" .venv-3.11/bin/maturin develop --features python
-          .venv-3.11/bin/python -m pytest python/tests/
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
-      - name: Test Python 3.12 on Unix
-        run: |
-          python -m venv .venv-3.12
-          .venv-3.12/bin/python -m pip install --disable-pip-version-check 'maturin[patchelf]' pytest
-          VIRTUAL_ENV="$PWD/.venv-3.12" .venv-3.12/bin/maturin develop --features python
-          .venv-3.12/bin/python -m pytest python/tests/
-
-  python-conformance:
-    name: Python and Rust Conformance
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.11"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Build and test verification bindings
-        working-directory: marty-verification
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --disable-pip-version-check cryptography==50.0.1 'maturin[patchelf]==1.14.1' pytest
-          .venv/bin/maturin develop
-          .venv/bin/python -m pytest \
-            python/tests/test_production_kms_surface.py \
-            python/tests/test_dtc_external_signing.py \
-            python/tests/test_mrz_golden_vectors.py \
-            python/tests/test_emrtd_golden_vectors.py
-      - name: Install native transport build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libpcsclite-dev libdbus-1-dev pkg-config
-      - name: Build and test ISO bindings
-        working-directory: marty-iso18013
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --disable-pip-version-check 'maturin[patchelf]==1.14.1' pytest
-          .venv/bin/maturin develop
-          .venv/bin/python -m pytest python/tests/
-
-  wasm-tests:
-    name: WASM Tests
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    defaults:
-      run:
-        working-directory: marty-biometrics
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Install wasm-pack
-        run: curl --proto '=https' --tlsv1.2 -sSf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
-      - name: Build WASM targets
-        run: |
-          wasm-pack build --target web --features wasm
-          wasm-pack build --target nodejs --features wasm
-          wasm-pack build --target bundler --features wasm
-
-  oid4vci-wasm-security:
-    name: OID4VCI WASM Security
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-          targets: wasm32-unknown-unknown
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Install wasm-bindgen test runner
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
-        with:
-          tool: wasm-bindgen-cli@0.2.126
-      - name: Check standalone browser production graph
-        run: >-
-          cargo check --locked -p marty-oid4vci
-          --target wasm32-unknown-unknown
-          --no-default-features --features verifier,sd_jwt --lib
-      - name: Test browser cryptographic provider policy
-        env:
-          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
-        run: >-
-          cargo test --locked -p marty-oid4vci
-          --target wasm32-unknown-unknown
-          --no-default-features --features verifier,sd_jwt
-          --test wasm_crypto_provider
-          --test sd_jwt_multi_digest
-          -- --nocapture
-      - name: Check OID4VCI WASM serial fallback contract
-        shell: bash
-        env:
-          USE_ZK_MOCK: "1"
-        run: bash scripts/test_oid4vci_wasm_serial_fallback.sh
-
-  crypto-wasm-security:
-    name: Crypto WASM Security
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-          targets: wasm32-unknown-unknown
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
-      - name: Install wasm-bindgen test runner
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
-        with:
-          tool: wasm-bindgen-cli@0.2.126
-      - name: Test browser key derivation and cleanup
-        env:
-          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
-        run: |
-          cargo test --locked -p marty-crypto --target wasm32-unknown-unknown --no-default-features --features kdf,symmetric --lib wasm_hmac_and_hkdf_match_kats_and_wipe_returned_error_state -- --nocapture
-          cargo test --locked -p marty-crypto --target wasm32-unknown-unknown --no-default-features --features kdf,symmetric --test wasm_key_derivation -- --nocapture
-
-  ci-gate:
-    name: CI Gate
-    if: always()
-    needs:
-      - preflight
-      - kms-role-graphs
-      - rust-lint-compat
-      - affected-tests
-      - zkp-native-security
-      - platform-tests
-      - security
-      - feature-matrix
-      - feature-combinations
-      - python-tests
-      - python-conformance
-      - wasm-tests
-      - oid4vci-wasm-security
-      - crypto-wasm-security
-    runs-on: ubuntu-26.04
-    permissions:
-      actions: read
-      contents: read
-    env:
-      EVENT_NAME: ${{ github.event_name }}
-      PREFLIGHT: ${{ needs.preflight.result }}
-      KMS_ROLE_GRAPHS: ${{ needs.kms-role-graphs.result }}
-      RUST_LINT_COMPAT: ${{ needs.rust-lint-compat.result }}
-      AFFECTED_TESTS: ${{ needs.affected-tests.result }}
-      ZKP_NATIVE_SECURITY: ${{ needs.zkp-native-security.result }}
-      PLATFORM_TESTS: ${{ needs.platform-tests.result }}
-      SECURITY: ${{ needs.security.result }}
-      FEATURE_MATRIX: ${{ needs.feature-matrix.result }}
-      FEATURE_COMBINATIONS: ${{ needs.feature-combinations.result }}
-      PYTHON_TESTS: ${{ needs.python-tests.result }}
-      PYTHON_CONFORMANCE: ${{ needs.python-conformance.result }}
-      WASM_TESTS: ${{ needs.wasm-tests.result }}
-      OID4VCI_WASM_SECURITY: ${{ needs.oid4vci-wasm-security.result }}
-      CRYPTO_WASM_SECURITY: ${{ needs.crypto-wasm-security.result }}
-    steps:
-      - name: Require every applicable quality lane
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$PREFLIGHT" = success
-          test "$KMS_ROLE_GRAPHS" = success
-          test "$RUST_LINT_COMPAT" = success
-          test "$ZKP_NATIVE_SECURITY" = success
-          test "$OID4VCI_WASM_SECURITY" = success
-          test "$CRYPTO_WASM_SECURITY" = success
-          if [ "$EVENT_NAME" = pull_request ]; then
-            test "$AFFECTED_TESTS" = success
-            for result in "$PLATFORM_TESTS" "$SECURITY" "$FEATURE_MATRIX" \
-              "$FEATURE_COMBINATIONS" "$PYTHON_TESTS" \
-              "$PYTHON_CONFORMANCE" "$WASM_TESTS"; do
-              test "$result" = skipped
-            done
-          else
-            test "$AFFECTED_TESTS" = skipped
-            for result in "$PLATFORM_TESTS" "$SECURITY" "$FEATURE_MATRIX" \
-              "$FEATURE_COMBINATIONS" "$PYTHON_TESTS" \
-              "$PYTHON_CONFORMANCE" "$WASM_TESTS"; do
-              test "$result" = success
-            done
-          fi
-      - name: Summarize CI performance
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-        with:
-          script: |
-            const {owner, repo} = context.repo;
-            const {data: run} = await github.rest.actions.getWorkflowRun({
-              owner, repo, run_id: context.runId,
-            });
-            const {data} = await github.rest.actions.listJobsForWorkflowRun({
-              owner, repo, run_id: context.runId, filter: 'latest', per_page: 100,
-            });
-            const created = new Date(run.created_at);
-            const rows = data.jobs
-              .filter(job => job.started_at && job.completed_at)
-              .map(job => ({
-                name: job.name,
-                queue: Math.max(0, Math.round((new Date(job.started_at) - created) / 1000)),
-                run: Math.max(0, Math.round((new Date(job.completed_at) - new Date(job.started_at)) / 1000)),
-              }))
-              .sort((a, b) => b.run - a.run);
-            const maxQueue = Math.max(0, ...rows.map(row => row.queue));
-            core.summary
-              .addHeading('CI performance')
-              .addTable([
-                [{data: 'Longest jobs', header: true}, {data: 'Queue', header: true}, {data: 'Runtime', header: true}],
-                ...rows.slice(0, 10).map(row => [row.name, `${row.queue}s`, `${row.run}s`]),
-              ])
-              .addRaw(`Longest observed queue delay: ${maxQueue}s.`);
-            if (maxQueue > 300) core.warning(`Runner queue delay reached ${maxQueue}s.`);
-            await core.summary.write();
+          name: certval-provider-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/certval-provider-receipt.json
+          if-no-files-found: error
+          retention-days: 7
