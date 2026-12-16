@@ -318,6 +318,7 @@ impl std::fmt::Debug for AuthenticatedMdocStatusRequest {
 }
 
 impl AuthenticatedMdocStatusRequest {
+    #[cfg(feature = "mdoc-status-verification")]
     pub(crate) fn certificate_policy(&self) -> Option<&ResolvedCertificatePolicy> {
         self.policy.as_ref()
     }

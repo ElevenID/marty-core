@@ -342,6 +342,7 @@ impl ResolvedCertificatePolicy {
 
     /// Apply the same engine policy to a status signer whose authority was
     /// established by an authenticated MSO delegation/IACA selection.
+    #[cfg(feature = "mdoc-status-verification")]
     pub(crate) fn validate_status_chain_at(
         &self,
         chain: &[Vec<u8>],
