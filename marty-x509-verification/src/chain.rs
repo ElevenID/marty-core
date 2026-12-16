@@ -1140,8 +1140,8 @@ mod tests {
 
     #[test]
     fn duplicate_extensions_reject_only_the_affected_candidate() {
-        let chain = [PKITS_LEAF, PKITS_CA, PKITS_ROOT]
-            .map(|der| Certificate::from_der(der).unwrap());
+        let chain =
+            [PKITS_LEAF, PKITS_CA, PKITS_ROOT].map(|der| Certificate::from_der(der).unwrap());
         // Admission-only metadata changes, not new signed-chain fixtures.
         // Unknown noncritical extensions still must be unique within a certificate.
         let duplicate = |certificate: &Certificate| {
