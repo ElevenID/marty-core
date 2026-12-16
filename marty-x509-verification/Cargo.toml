@@ -9,14 +9,21 @@ rust-version.workspace = true
 description = "Offline X.509 trust-chain verification kernel"
 
 [dependencies]
+certval = { git = "https://github.com/carl-wallace/rust-pki", rev = "ae732ca87f481374eb31e780e5fae80559273ca8", default-features = false, features = ["std"] }
+# Keep certval's ASN.1 types at the DER boundary with the current Marty types.
+der-certval = { package = "der", version = "0.8.3", default-features = false, features = ["alloc"] }
+spki-certval = { package = "spki", version = "0.8", default-features = false, features = ["alloc"] }
 time.workspace = true
 const-oid.workspace = true
 der.workspace = true
 serde.workspace = true
+rsa.workspace = true
+spki.workspace = true
 x509-cert.workspace = true
 marty-crypto = { version = "0.2.0", path = "../marty-crypto", default-features = false, features = ["crl", "ocsp"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 marty-crypto-test-support = { workspace = true }
 rcgen = { workspace = true, features = ["aws_lc_rs"] }
 pem-rfc7468.workspace = true

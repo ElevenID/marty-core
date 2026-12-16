@@ -369,13 +369,27 @@ pub fn validate_ocsp_response(
     validate_ocsp_response_at(response_der, cert_der, issuer_der, ocsp_unix_now()?)
 }
 
-fn validate_ocsp_response_at(
+/// Authenticate certificate-bound OCSP evidence at an explicit verifier observation.
+pub fn validate_ocsp_response_at(
     response_der: &[u8],
     cert_der: &[u8],
     issuer_der: &[u8],
     now: u64,
 ) -> CryptoResult<ValidatedOcspResponse> {
-    const CLOCK_SKEW_SECS: u64 = 5 * 60;
+    validate_ocsp_response_at_with_skew(response_der, cert_der, issuer_der, now, 300)
+}
+
+/// Apply a caller-selected, bounded clock tolerance to certificate-bound OCSP.
+pub fn validate_ocsp_response_at_with_skew(
+    response_der: &[u8],
+    cert_der: &[u8],
+    issuer_der: &[u8],
+    now: u64,
+    clock_skew_seconds: u64,
+) -> CryptoResult<ValidatedOcspResponse> {
+    if clock_skew_seconds > 3600 {
+        return Err(CryptoError::ocsp("clock skew exceeds the supported bound"));
+    }
     const MAX_AGE_WITHOUT_NEXT_UPDATE_SECS: u64 = 24 * 60 * 60;
 
     let cert = Certificate::from_der(cert_der)
@@ -453,7 +467,7 @@ fn validate_ocsp_response_at(
         &basic.tbs_response_data.produced_at,
         &single.this_update,
         single.next_update.as_ref(),
-        CLOCK_SKEW_SECS,
+        clock_skew_seconds,
         MAX_AGE_WITHOUT_NEXT_UPDATE_SECS,
         now,
     )?;

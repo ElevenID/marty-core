@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::{
+    certificate_policy::{CertificatePolicyProvenance, ResolvedCertificatePolicy},
     mdoc::parse_device_response,
     verification::{
         mdl::{
@@ -77,6 +78,9 @@ pub enum MdocCertificateTrustFailure {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MdocIssuerVerificationResult {
+    /// The evaluated governed policy, emitted only after issuer authentication succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_policy: Option<CertificatePolicyProvenance>,
     pub signature_valid: bool,
     pub issuer_trusted: bool,
     /// Typed trust-stage diagnostics; never inferred from a signature failure.
@@ -93,6 +97,9 @@ pub struct MdocIssuerVerificationResult {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MdocPresentationVerificationResult {
+    /// The evaluated governed policy, emitted only after issuer and device authentication succeed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_policy: Option<CertificatePolicyProvenance>,
     pub issuer_signature_valid: bool,
     pub issuer_trusted: bool,
     /// Typed trust-stage diagnostics; never inferred from a signature failure.
@@ -129,13 +136,49 @@ pub fn verify_mdoc_issuer_at(
     pinned_issuer_certs_pem: &[String],
     verification_time: OffsetDateTime,
 ) -> MdocIssuerVerificationResult {
-    let issuer = verify_issuer_authentication(
+    verify_mdoc_issuer_inner(
         mdoc_bytes,
         trusted_root_certs_pem,
         pinned_issuer_certs_pem,
         verification_time,
+        None,
+    )
+}
+
+/// Governed issuer verification. Profile resolution and authorization precede this call.
+#[must_use]
+pub fn verify_mdoc_issuer_with_policy_at(
+    mdoc_bytes: &[u8],
+    policy: &ResolvedCertificatePolicy,
+    verification_time: OffsetDateTime,
+) -> MdocIssuerVerificationResult {
+    verify_mdoc_issuer_inner(
+        mdoc_bytes,
+        policy.roots_pem(),
+        policy.pins_pem(),
+        verification_time,
+        Some(policy),
+    )
+}
+
+fn verify_mdoc_issuer_inner(
+    mdoc_bytes: &[u8],
+    trusted_root_certs_pem: &[String],
+    pinned_issuer_certs_pem: &[String],
+    verification_time: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
+) -> MdocIssuerVerificationResult {
+    let issuer = verify_issuer_authentication_with_policy(
+        mdoc_bytes,
+        trusted_root_certs_pem,
+        pinned_issuer_certs_pem,
+        verification_time,
+        policy,
     );
     MdocIssuerVerificationResult {
+        certificate_policy: policy
+            .filter(|_| issuer.signature_valid && issuer.issuer_trusted)
+            .map(|policy| policy.provenance().clone()),
         signature_valid: issuer.signature_valid,
         issuer_trusted: issuer.issuer_trusted,
         certificate_trust_failures: issuer.certificate_trust_failures,
@@ -173,11 +216,48 @@ pub fn verify_mdoc_presentation_at(
     pinned_issuer_certs_pem: &[String],
     verification_time: OffsetDateTime,
 ) -> MdocPresentationVerificationResult {
-    let issuer = verify_issuer_authentication(
+    verify_mdoc_presentation_inner(
+        mdoc_bytes,
+        session_transcript_cbor,
+        trusted_root_certs_pem,
+        pinned_issuer_certs_pem,
+        verification_time,
+        None,
+    )
+}
+
+/// Governed presentation verification with an explicit verifier clock observation.
+#[must_use]
+pub fn verify_mdoc_presentation_with_policy_at(
+    mdoc_bytes: &[u8],
+    session_transcript_cbor: &[u8],
+    policy: &ResolvedCertificatePolicy,
+    verification_time: OffsetDateTime,
+) -> MdocPresentationVerificationResult {
+    verify_mdoc_presentation_inner(
+        mdoc_bytes,
+        session_transcript_cbor,
+        policy.roots_pem(),
+        policy.pins_pem(),
+        verification_time,
+        Some(policy),
+    )
+}
+
+fn verify_mdoc_presentation_inner(
+    mdoc_bytes: &[u8],
+    session_transcript_cbor: &[u8],
+    trusted_root_certs_pem: &[String],
+    pinned_issuer_certs_pem: &[String],
+    verification_time: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
+) -> MdocPresentationVerificationResult {
+    let issuer = verify_issuer_authentication_with_policy(
         mdoc_bytes,
         trusted_root_certs_pem,
         pinned_issuer_certs_pem,
         verification_time,
+        policy,
     );
     let mut errors = issuer.error.into_iter().collect::<Vec<_>>();
     // Every holder proof is checked with the MSO returned by issuer
@@ -197,6 +277,11 @@ pub fn verify_mdoc_presentation_at(
     }
 
     MdocPresentationVerificationResult {
+        certificate_policy: policy
+            .filter(|_| {
+                issuer.signature_valid && issuer.issuer_trusted && device_authentication_valid
+            })
+            .map(|policy| policy.provenance().clone()),
         issuer_signature_valid: issuer.signature_valid,
         issuer_trusted: issuer.issuer_trusted,
         certificate_trust_failures: issuer.certificate_trust_failures,
@@ -213,6 +298,7 @@ pub fn verify_mdoc_presentation_at(
 /// governed certificate trust and holder authentication can construct this.
 /// This is not a revocation verdict or permission to fetch the reference URL.
 pub struct AuthenticatedMdocStatusRequest {
+    policy: Option<ResolvedCertificatePolicy>,
     reference: MdocStatusReference,
     status_authority_certificate_der: Vec<u8>,
     document_index: usize,
@@ -232,6 +318,10 @@ impl std::fmt::Debug for AuthenticatedMdocStatusRequest {
 }
 
 impl AuthenticatedMdocStatusRequest {
+    #[cfg(feature = "mdoc-status-verification")]
+    pub(crate) fn certificate_policy(&self) -> Option<&ResolvedCertificatePolicy> {
+        self.policy.as_ref()
+    }
     #[must_use]
     pub fn reference(&self) -> &MdocStatusReference {
         &self.reference
@@ -254,7 +344,19 @@ impl AuthenticatedMdocStatusRequest {
             hash.update(bytes);
         }
         let mut hash = Sha256::new();
-        hash.update(b"marty:authenticated-mdoc-status-source:v1");
+        hash.update(if self.policy.is_some() {
+            b"marty:authenticated-mdoc-status-source:v2"
+        } else {
+            b"marty:authenticated-mdoc-status-source:v1"
+        });
+        if let Some(policy) = &self.policy {
+            part(
+                &mut hash,
+                policy.provenance().profile.content_digest.as_bytes(),
+            );
+            part(&mut hash, policy.provenance().policy_digest.as_bytes());
+            part(&mut hash, policy.provenance().material_digest.as_bytes());
+        }
         part(&mut hash, &self.presentation);
         part(&mut hash, &self.transcript);
         part(&mut hash, &(self.document_index as u64).to_be_bytes());
@@ -302,12 +404,13 @@ impl AuthenticatedMdocStatusRequest {
         if now < self.prepared_at || now >= self.valid_until {
             return Err("mdoc status authority is outside its validity window".into());
         }
-        let verified = verify_mdoc_presentation_at(
+        let verified = verify_mdoc_presentation_inner(
             &self.presentation,
             &self.transcript,
             &self.roots,
             &self.pins,
             now,
+            self.policy.as_ref(),
         );
         if !verified.issuer_signature_valid
             || !verified.issuer_trusted
@@ -328,6 +431,34 @@ pub fn prepare_mdoc_status_requests_at(
     roots: &[String],
     pins: &[String],
     now: OffsetDateTime,
+) -> Result<Vec<AuthenticatedMdocStatusRequest>, String> {
+    prepare_mdoc_status_requests_inner(presentation, transcript, roots, pins, now, None)
+}
+
+pub fn prepare_mdoc_status_requests_with_policy_at(
+    presentation: &[u8],
+    transcript: &[u8],
+    policy: &ResolvedCertificatePolicy,
+    now: OffsetDateTime,
+) -> Result<Vec<AuthenticatedMdocStatusRequest>, String> {
+    policy.require_format("MDOC")?;
+    prepare_mdoc_status_requests_inner(
+        presentation,
+        transcript,
+        policy.roots_pem(),
+        policy.pins_pem(),
+        now,
+        Some(policy),
+    )
+}
+
+fn prepare_mdoc_status_requests_inner(
+    presentation: &[u8],
+    transcript: &[u8],
+    roots: &[String],
+    pins: &[String],
+    now: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
 ) -> Result<Vec<AuthenticatedMdocStatusRequest>, String> {
     if presentation.len() > 2 * 1024 * 1024
         || transcript.len() > 64 * 1024
@@ -367,14 +498,16 @@ pub fn prepare_mdoc_status_requests_at(
             return Err("mdoc status issuer chain exceeds resource limits".into());
         }
     }
-    let verified = verify_mdoc_presentation_at(presentation, transcript, roots, pins, now);
+    let verified =
+        verify_mdoc_presentation_inner(presentation, transcript, roots, pins, now, policy);
     if !verified.issuer_signature_valid
         || !verified.issuer_trusted
         || !verified.device_authentication_valid
     {
         return Err("mdoc status requires complete authenticated presentation".into());
     }
-    let authenticated = verify_issuer_authentication(presentation, roots, pins, now);
+    let authenticated =
+        verify_issuer_authentication_with_policy(presentation, roots, pins, now, policy);
     if !authenticated.signature_valid || !authenticated.issuer_trusted {
         return Err("mdoc status issuer authentication failed".into());
     }
@@ -419,7 +552,7 @@ pub fn prepare_mdoc_status_requests_at(
                 certificate.clone()
             } else {
                 if selected_iaca.is_none() {
-                    selected_iaca = Some(select_mdoc_iaca(&chain, roots, now)?);
+                    selected_iaca = Some(select_mdoc_iaca_with_policy(&chain, roots, now, policy)?);
                 }
                 selected_iaca.as_ref().expect("selected above").clone()
             };
@@ -428,6 +561,7 @@ pub fn prepare_mdoc_status_requests_at(
                 return Err("mdoc status authority expired".into());
             }
             requests.push(AuthenticatedMdocStatusRequest {
+                policy: policy.cloned(),
                 reference,
                 status_authority_certificate_der: authority,
                 document_index,
@@ -460,10 +594,20 @@ fn certificate_deadline(der: &[u8], now: OffsetDateTime) -> Result<OffsetDateTim
     Ok(until)
 }
 
+#[cfg(test)]
 fn select_mdoc_iaca(
     chain: &[Vec<u8>],
     roots: &[String],
     now: OffsetDateTime,
+) -> Result<Vec<u8>, String> {
+    select_mdoc_iaca_with_policy(chain, roots, now, None)
+}
+
+fn select_mdoc_iaca_with_policy(
+    chain: &[Vec<u8>],
+    roots: &[String],
+    now: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
 ) -> Result<Vec<u8>, String> {
     let mut candidates = std::collections::BTreeSet::new();
     for pem in roots {
@@ -503,21 +647,25 @@ fn select_mdoc_iaca(
         if !ca.ca || !usage.0.contains(KeyUsages::KeyCertSign) {
             continue;
         }
-        let mut validator = ChainValidator::with_config(certificate_validation_config(now)?);
-        validator
-            .add_trust_anchor_der(&der)
-            .map_err(|_| "Invalid governed mdoc IACA".to_owned())?;
-        // Include this exact configured candidate in constraint validation;
-        // the generic validator's omitted-anchor fast path otherwise checks
-        // only its subject/signature. Preserve every original chain byte.
-        let mut completed_chain = chain.to_vec();
-        if completed_chain.last() != Some(&der) {
-            completed_chain.push(der.clone());
-        }
-        if validator
-            .validate_chain_der(&completed_chain)
-            .is_ok_and(|result| result.valid)
-        {
+        let valid = if let Some(policy) = policy {
+            policy
+                .validate_chain_against_root_der_at(chain, &der, now)
+                .is_ok_and(|result| result.valid)
+        } else {
+            let mut validator = ChainValidator::with_config(certificate_validation_config(now)?);
+            validator
+                .add_trust_anchor_der(&der)
+                .map_err(|_| "Invalid governed mdoc IACA".to_owned())?;
+            // Preserve the legacy IACA profile's explicit-anchor treatment.
+            let mut completed_chain = chain.to_vec();
+            if completed_chain.last() != Some(&der) {
+                completed_chain.push(der.clone());
+            }
+            validator
+                .validate_chain_der(&completed_chain)
+                .is_ok_and(|result| result.valid)
+        };
+        if valid {
             matched.push(der);
         }
     }
@@ -609,12 +757,18 @@ struct AuthenticatedDocument {
     mso: Mso,
 }
 
-fn verify_issuer_authentication(
+fn verify_issuer_authentication_with_policy(
     mdoc_bytes: &[u8],
     trusted_root_certs_pem: &[String],
     pinned_issuer_certs_pem: &[String],
     verification_time: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
 ) -> IssuerAuthenticationResult {
+    if let Some(policy) = policy {
+        if let Err(error) = policy.require_format("MDOC") {
+            return issuer_failure(error);
+        }
+    }
     let response: DeviceResponse = match isomdl::cbor::from_slice(mdoc_bytes) {
         Ok(response) => response,
         Err(error) => {
@@ -636,7 +790,14 @@ fn verify_issuer_authentication(
         Ok(config) => config,
         Err(error) => return issuer_failure(error),
     };
-    let mut root_validator = ChainValidator::with_config(validation_config);
+    let mut root_validator = match policy
+        .map(|policy| policy.validator_at(verification_time))
+        .transpose()
+    {
+        Ok(Some(validator)) => validator,
+        Ok(None) => ChainValidator::with_config(validation_config),
+        Err(error) => return issuer_failure(error),
+    };
     let mut trust_configuration_valid =
         !trusted_root_certs_pem.is_empty() || !pinned_issuer_certs_pem.is_empty();
     let mut errors = Vec::new();
@@ -733,11 +894,12 @@ fn verify_issuer_authentication(
             }
         };
         if trust_configuration_valid {
-            if let Err(error) = verify_issuer_trust(
+            if let Err(error) = verify_issuer_trust_with_policy(
                 &certificate_chain,
                 &root_validator,
                 &pinned_issuer_certs_der,
                 verification_time,
+                policy,
             ) {
                 issuer_trusted = false;
                 if !certificate_trust_failures
@@ -759,8 +921,24 @@ fn verify_issuer_authentication(
             &mso,
             &certificate_chain[0],
             verification_time,
+            policy,
         ) {
-            Ok(evidence) => document_evidence.push(evidence),
+            Ok(evidence) => {
+                if let Some(policy) = policy {
+                    if !policy.allows_signature_algorithm(&evidence.signature_algorithm) {
+                        issuer_trusted = false;
+                        errors.push("Authenticated mdoc issuer signature algorithm is not allowed by TrustProfile".into());
+                    }
+                    if let Err(error) = policy.validate_credential_issued_at(
+                        Some(mso.validity_info.signed),
+                        verification_time,
+                    ) {
+                        issuer_trusted = false;
+                        errors.push(error);
+                    }
+                }
+                document_evidence.push(evidence);
+            }
             Err(error) => {
                 all_signatures_valid = false;
                 issuer_trusted = false;
@@ -789,6 +967,7 @@ fn authenticated_document_evidence(
     authenticated_mso: &Mso,
     issuer_certificate_der: &[u8],
     verification_time: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
 ) -> Result<MdocDocumentVerificationEvidence, String> {
     let signature_algorithm = match document
         .issuer_signed
@@ -802,21 +981,41 @@ fn authenticated_document_evidence(
         Some(_) => return Err("unsupported issuer signature algorithm".to_string()),
         None => return Err("issuer signature algorithm is not protected".to_string()),
     };
-    validated_mso_evidence(
+    validated_mso_evidence_with_policy(
         authenticated_mso,
         &document.doc_type,
         signature_algorithm,
         issuer_certificate_der,
         verification_time,
+        policy,
     )
 }
 
+#[cfg(test)]
 fn validated_mso_evidence(
     mso: &Mso,
     authenticated_document_type: &str,
     signature_algorithm: &str,
     issuer_certificate_der: &[u8],
     verification_time: OffsetDateTime,
+) -> Result<MdocDocumentVerificationEvidence, String> {
+    validated_mso_evidence_with_policy(
+        mso,
+        authenticated_document_type,
+        signature_algorithm,
+        issuer_certificate_der,
+        verification_time,
+        None,
+    )
+}
+
+fn validated_mso_evidence_with_policy(
+    mso: &Mso,
+    authenticated_document_type: &str,
+    signature_algorithm: &str,
+    issuer_certificate_der: &[u8],
+    verification_time: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
 ) -> Result<MdocDocumentVerificationEvidence, String> {
     if mso.version != "1.0" {
         return Err(format!("unsupported MSO version {}", mso.version));
@@ -829,10 +1028,15 @@ fn validated_mso_evidence(
     {
         return Err("MSO validity window is contradictory".to_string());
     }
-    if verification_time < mso.validity_info.valid_from {
+    if let Some(policy) = policy {
+        policy.validate_credential_validity_at(
+            Some(mso.validity_info.valid_from),
+            Some(mso.validity_info.valid_until),
+            verification_time,
+        )?;
+    } else if verification_time < mso.validity_info.valid_from {
         return Err("MSO is not yet valid".to_string());
-    }
-    if verification_time > mso.validity_info.valid_until {
+    } else if verification_time > mso.validity_info.valid_until {
         return Err("MSO is expired".to_string());
     }
 
@@ -928,17 +1132,43 @@ fn certificate_validation_config(
         .map_err(|_| "Certificate verification time is out of platform range".to_string())
 }
 
+#[cfg(test)]
 fn verify_issuer_trust(
     certificate_chain: &[Vec<u8>],
     root_validator: &ChainValidator,
     pinned_issuer_certs_der: &[Vec<u8>],
     verification_time: OffsetDateTime,
 ) -> Result<(), String> {
+    verify_issuer_trust_with_policy(
+        certificate_chain,
+        root_validator,
+        pinned_issuer_certs_der,
+        verification_time,
+        None,
+    )
+}
+
+fn verify_issuer_trust_with_policy(
+    certificate_chain: &[Vec<u8>],
+    root_validator: &ChainValidator,
+    pinned_issuer_certs_der: &[Vec<u8>],
+    verification_time: OffsetDateTime,
+    policy: Option<&ResolvedCertificatePolicy>,
+) -> Result<(), String> {
     let Some(leaf_certificate) = certificate_chain.first() else {
         return Err("issuer certificate chain is empty".to_string());
     };
     validate_document_signer_certificate_der(leaf_certificate)
         .map_err(|error| format!("invalid mdoc document-signer certificate profile: {error}"))?;
+
+    if let Some(policy) = policy {
+        let validation = policy.validate_chain_der_at(certificate_chain, verification_time)?;
+        return if validation.valid {
+            Ok(())
+        } else {
+            Err(validation.errors.join("; "))
+        };
+    }
 
     if pinned_issuer_certs_der
         .iter()

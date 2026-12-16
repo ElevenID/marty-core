@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking; first publication must be 0.3.0 or later:** use upstream
+  `certval` for certificate path validation. Generic verification now rejects
+  intermediate CA certificates without KeyUsage. Governed certificate verification
+  supports `require_key_usage: true` and returns an unsupported-policy error for
+  `false`; stored profiles and JWK-based validation retain their existing behavior.
+  Duplicate extension OIDs remain rejected locally across each completed candidate
+  path, including configured intermediates, selected anchors, and exact pins.
+  See [the migration decision](docs/architecture/upstream-certificate-validation.md)
+  for the coordinated version bump and deployment gates. This change must not be
+  published in a 0.2.x release.
+
 ### Added
 
 - Add explicit native SHA-384 and SHA-512 selection for remote SD-JWT
