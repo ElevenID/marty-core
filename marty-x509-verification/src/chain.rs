@@ -582,6 +582,25 @@ impl ChainValidator {
         let target = chain.first().ok_or("Empty certificate chain")?;
         let anchor = chain.last().ok_or("No trust anchor configured")?;
 
+        // Check the completed candidate, including selected configured material,
+        // before interpreting extensions. Unused store entries do not affect it.
+        for (index, certificate) in chain.iter().enumerate() {
+            let mut oids = std::collections::BTreeSet::new();
+            for extension in certificate
+                .tbs_certificate
+                .extensions
+                .as_deref()
+                .unwrap_or_default()
+            {
+                if !oids.insert(extension.extn_id) {
+                    return Err(format!(
+                        "Certificate {index} has duplicate extension {}",
+                        extension.extn_id
+                    ));
+                }
+            }
+        }
+
         if let Some(policy) = &self.policy {
             if chain.len() > usize::from(policy.max_chain_depth) {
                 return Err("Certificate chain exceeds the governed maximum depth".into());
@@ -636,8 +655,8 @@ impl ChainValidator {
             {
                 policy.check_signature_algorithm(target)?;
             }
-            // The document-signing target's digitalSignature usage is mandatory;
-            // require_key_usage only changes absence on CA certificates.
+            // The document-signing target's digitalSignature usage is mandatory
+            // independently of the CA certificate-signing requirement.
             let usage = target
                 .tbs_certificate
                 .get::<x509_cert::ext::pkix::KeyUsage>()
@@ -662,7 +681,6 @@ impl ChainValidator {
         }
 
         // Keep 11ID's supplied-chain and document-profile admission rules.
-        // certval's immutable input constructors reject duplicate extensions.
         for (index, certificate) in chain.iter().take(supplied_len).enumerate() {
             // Preserve exact supplied-name linkage; certval also supports
             // normalized DN comparison, which has not been qualified here.
@@ -803,13 +821,6 @@ impl ChainValidator {
                 .map_or(0, |policy| policy.min_key_size_rsa),
         );
         settings.set_initial_path_length_constraint(u8::MAX);
-        // Preserve RFC 5280's optional CA KeyUsage behavior: if the extension
-        // is present, keyCertSign remains mandatory and malformed values fail.
-        settings.set_require_ca_key_usage(
-            self.policy
-                .as_ref()
-                .is_some_and(|policy| policy.require_key_usage),
-        );
         // CRL/OCSP policy remains in the authenticated Marty adapters below:
         // separate switches, freshness, all supplied evidence, and hard/soft fail.
         settings.set_check_revocation_status(false);
@@ -1128,6 +1139,53 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_extensions_reject_only_the_affected_candidate() {
+        let chain = [PKITS_LEAF, PKITS_CA, PKITS_ROOT]
+            .map(|der| Certificate::from_der(der).unwrap());
+        // Admission-only metadata changes, not new signed-chain fixtures.
+        // Unknown noncritical extensions still must be unique within a certificate.
+        let duplicate = |certificate: &Certificate| {
+            let mut certificate = certificate.clone();
+            let extension = x509_cert::ext::Extension {
+                extn_id: const_oid::ObjectIdentifier::new_unwrap("1.2.3.4.56789"),
+                critical: false,
+                extn_value: der::asn1::OctetString::new([0x05, 0x00]).unwrap(),
+            };
+            let extensions = certificate.tbs_certificate.extensions.as_mut().unwrap();
+            extensions.extend([extension.clone(), extension]);
+            certificate
+        };
+        // Supplied target, CA and root; omitted anchor; configured intermediate.
+        for (supplied_len, index) in [(3, 0), (3, 1), (3, 2), (2, 2), (1, 1)] {
+            let mut candidate = chain.clone();
+            candidate[index] = duplicate(&candidate[index]);
+            let mut validator = pkits_validator(ChainValidatorConfig::default());
+            validator.trust_anchors = vec![candidate[2].clone()];
+            validator.intermediates = vec![candidate[1].clone()];
+            let supplied = candidate[..supplied_len]
+                .iter()
+                .map(|certificate| certificate.to_der().unwrap())
+                .collect::<Vec<_>>();
+            let result = validator.validate_chain_der(&supplied).unwrap();
+            assert!(
+                !result.valid
+                    && result.errors.join("; ").contains(&format!(
+                        "Certificate {index} has duplicate extension 1.2.3.4.56789"
+                    )),
+                "supplied={supplied_len}, duplicate={index}: {result:?}"
+            );
+        }
+
+        let mut validator = pkits_validator(ChainValidatorConfig::default());
+        validator.trust_anchors.insert(0, duplicate(&chain[2]));
+        validator.intermediates = vec![duplicate(&chain[1]), chain[1].clone()];
+        let result = validator
+            .validate_chain_der(&[PKITS_LEAF.to_vec()])
+            .unwrap();
+        assert!(result.valid, "valid alternative: {:?}", result.errors);
+    }
+
+    #[test]
     fn governed_pin_checks_authenticated_ocsp_at_the_selected_clock() {
         use crate::policy::{
             CertificateRolePolicy, CertificateValidationPolicy, DirectPinSelfSignature,
@@ -1239,8 +1297,7 @@ mod tests {
     #[test]
     fn signed_public_ca_without_key_cert_sign_is_rejected() {
         let validator = pkits_validator(ChainValidatorConfig::default());
-        // The absence optout never overrides a present extension, regardless
-        // of whether that extension is marked critical.
+        // Certificate-signing usage is required regardless of criticality.
         let cases: [(&[u8], &[u8]); 2] = [
             (
                 include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidkeyUsageCriticalkeyCertSignFalseTest1EE.crt"),
@@ -1348,48 +1405,27 @@ mod tests {
     }
 
     #[test]
-    fn certval_intermediate_policy_preserves_optional_key_usage() {
-        // The Marty policy permits an absent CA KeyUsage. Isolate the upstream
-        // setting with an unchanged signed public CA; this is a policy-level
-        // check, not a claim that the fixture forms a complete signed chain.
-        let certificate = Certificate::from_pem(include_str!(
-            "../../marty-verification/tests/fixtures/trust_lifecycle/first.pem"
-        ))
-        .unwrap();
+    fn intermediate_without_key_usage_is_rejected() {
+        // Admission-only removal from a parsed public CA. Assert the KeyUsage
+        // failure before signature verification of the changed certificate.
+        let mut certificate = Certificate::from_der(PKITS_CA).unwrap();
+        certificate
+            .tbs_certificate
+            .extensions
+            .as_mut()
+            .unwrap()
+            .retain(|extension| extension.extn_id.to_string() != "2.5.29.15");
         assert!(certificate
             .tbs_certificate
             .get::<x509_cert::ext::pkix::KeyUsage>()
             .unwrap()
             .is_none());
-        let encoded = certificate.to_der().unwrap();
-        let parsed = certval::PDVCertificate::try_from(encoded.as_slice()).unwrap();
-        let path = certval::CertificationPath::new(
-            certval::PDVTrustAnchorChoice::try_from(encoded.as_slice()).unwrap(),
-            vec![parsed.clone()],
-            parsed,
-        );
-        let outcome = certval::check_key_usage(
-            &certval::PkiEnvironment::new(),
-            &certval::CertificationPathSettings::new(),
-            &path,
-            &mut certval::CertificationPathResults::new(),
-        );
-        assert_eq!(
-            outcome,
-            Err(certval::Error::PathValidation(
-                certval::PathValidationStatus::InvalidKeyUsage
-            ))
-        );
-        let mut settings = certval::CertificationPathSettings::new();
-        settings.set_require_ca_key_usage(false);
-        assert_eq!(
-            certval::check_key_usage(
-                &certval::PkiEnvironment::new(),
-                &settings,
-                &path,
-                &mut certval::CertificationPathResults::new(),
-            ),
-            Ok(())
+        let result = pkits_validator(ChainValidatorConfig::default())
+            .validate_chain_der(&[PKITS_LEAF.to_vec(), certificate.to_der().unwrap()])
+            .unwrap();
+        assert!(
+            !result.valid && result.errors.join("; ").contains("InvalidKeyUsage"),
+            "{result:?}"
         );
     }
 
@@ -2010,6 +2046,7 @@ mod tests {
             .distinguished_name
             .push(DnType::CommonName, "Intermediate CA");
         int_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        int_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
 
         let int_key = remote_key();
         let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);

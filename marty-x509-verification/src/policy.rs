@@ -34,7 +34,7 @@ pub struct CertificateValidationPolicy {
     pub allowed_algorithms: Vec<String>,
     pub min_key_size_rsa: u16,
     pub min_key_size_ec: u16,
-    /// Require CA KeyUsage to be present. Present malformed/forbidden usage always fails.
+    /// Require CA KeyUsage to be present. This consumer supports only `true`.
     pub require_key_usage: bool,
     /// Complete path size, including target and selected anchor (counted once).
     pub max_chain_depth: u8,
@@ -48,6 +48,12 @@ pub struct CertificateValidationPolicy {
 
 impl CertificateValidationPolicy {
     pub fn validate(&self) -> Result<(), String> {
+        if !self.require_key_usage {
+            return Err(
+                "Unsupported certificate policy: require_key_usage must be true for this certificate consumer"
+                    .into(),
+            );
+        }
         if self.min_key_size_rsa == 0 || self.min_key_size_ec == 0 || self.max_chain_depth == 0 {
             return Err("Certificate key sizes and chain depth must be positive".into());
         }

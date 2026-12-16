@@ -1287,10 +1287,8 @@ mod tests {
         let changed = certificate.to_der().unwrap();
         let pem = pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &changed)
             .unwrap();
-        let result = resolve(&profile(&pem, "PINNED_ISSUER"))
-            .unwrap()
-            .validate_chain_der_at(&[changed], now)
-            .unwrap();
+        let resolved = resolve(&profile(&pem, "PINNED_ISSUER")).unwrap();
+        let result = resolved.validate_chain_der_at(&[changed], now).unwrap();
         assert!(!result.valid);
         assert!(
             result.errors.join("; ").contains("critical"),
@@ -1301,15 +1299,49 @@ mod tests {
         let mut certificate = Certificate::from_der(&leaf).unwrap();
         let extensions = certificate.tbs_certificate.extensions.as_mut().unwrap();
         extensions.push(extensions[0].clone());
-        let pem = pem_rfc7468::encode_string(
-            "CERTIFICATE",
-            pem_rfc7468::LineEnding::LF,
-            &certificate.to_der().unwrap(),
-        )
-        .unwrap();
+        let duplicate = certificate.to_der().unwrap();
+        let pem = pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &duplicate)
+            .unwrap();
         assert!(resolve(&profile(&pem, "PINNED_ISSUER"))
             .unwrap_err()
             .contains("duplicate extensions"));
+
+        // Typed callers can load pins directly, without the profile resolver.
+        let config = ChainValidatorConfig::default()
+            .with_validation_unix_nanos(now.unix_timestamp_nanos())
+            .unwrap();
+        let mut validator =
+            ChainValidator::with_policy(config, resolved.validation_policy().clone()).unwrap();
+        validator.add_trust_anchor_der(&duplicate).unwrap();
+        let result = validator.validate_pinned_chain_der(&[duplicate]).unwrap();
+        assert!(
+            !result.valid && result.errors.join("; ").contains("duplicate extension"),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn certificate_key_usage_optout_is_rejected_before_policy_binding() {
+        let (root, _, _) = public_pss_chain();
+        let document = profile(&root, "ROOT_CA");
+        for legacy in [false, true] {
+            let mut changed = document.clone();
+            if legacy {
+                changed.as_object_mut().unwrap().remove("require_key_usage");
+                changed["validation_rules"] = json!({"require_key_usage":false});
+            } else {
+                changed["require_key_usage"] = json!(false);
+            }
+            assert!(resolve(&changed)
+                .unwrap_err()
+                .contains("require_key_usage must be true"));
+        }
+        let mut policy = resolve(&document).unwrap().validation_policy().clone();
+        policy.require_key_usage = false;
+        let error = ChainValidator::with_policy(ChainValidatorConfig::default(), policy)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("require_key_usage must be true"));
     }
 
     #[test]

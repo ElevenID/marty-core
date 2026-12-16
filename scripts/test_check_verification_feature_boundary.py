@@ -10,6 +10,7 @@ class VerificationFeatureBoundaryTests(unittest.TestCase):
 
     def test_certval_cannot_restore_bundled_crypto_or_implicit_trust(self) -> None:
         for field, value in (
+            ("git", "https://github.com/ElevenID/rust-pki"),
             ("default-features", True),
             ("features", ["std", "rustcrypto"]),
             ("features", ["std", "remote"]),
@@ -23,7 +24,7 @@ class VerificationFeatureBoundaryTests(unittest.TestCase):
                     return manifest
 
                 with patch("check_verification_feature_boundary.load_toml", side_effect=mutated_manifest):
-                    with self.assertRaisesRegex(ValueError, "provider-only fork"):
+                    with self.assertRaisesRegex(ValueError, "provider-only upstream revision"):
                         check_repository()
 
     def test_ecdsa_cannot_diverge_from_the_shared_ssi_backend(self) -> None:

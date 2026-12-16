@@ -62,11 +62,11 @@ def check_repository(root: Path = ROOT) -> None:
     workspace_dependencies = workspace["workspace"]["dependencies"]
     certval = x509_verification["dependencies"]["certval"]
     require(
-        certval.get("git") == "https://github.com/ElevenID/rust-pki"
+        certval.get("git") == "https://github.com/carl-wallace/rust-pki"
         and len(certval.get("rev", "")) == 40
         and certval.get("default-features") is False
         and certval.get("features") == ["std"],
-        "certval must use an immutable provider-only fork without bundled crypto, remote fetching, or public trust roots",
+        "certval must use an immutable provider-only upstream revision without bundled crypto, remote fetching, or public trust roots",
     )
     require(
         workspace_dependencies["isomdl"] == {"version": "0.4", "default-features": False}
