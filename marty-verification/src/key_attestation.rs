@@ -466,12 +466,52 @@ fn validate_attestation(
 mod private_jwk_tests {
     use super::{
         b64url_decode, decode_json_object, jwt_parts, max_encoded_len,
-        raw_jwk_has_private_material, validate_issued_at, JwtKind,
+        raw_jwk_has_private_material, validate_certificate_chain, validate_issued_at, JwtKind,
         MAX_KEY_ATTESTATION_CLAIMS_BYTES, MAX_PROOF_JWT_BYTES, MAX_STATUS_LIST_BYTES,
         PRIVATE_JWK_MEMBERS,
     };
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use serde_json::json;
+
+    #[test]
+    fn attestation_and_status_chains_require_intermediate_key_usage() {
+        use base64::engine::general_purpose::STANDARD;
+        use der::{Decode, Encode};
+        use x509_cert::Certificate;
+
+        let root = include_bytes!(
+            "../../tests/cert_validator/fixtures/nist_pkits/certs/TrustAnchorRootCertificate.crt"
+        );
+        let ca =
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/GoodCACert.crt");
+        let leaf = include_bytes!(
+            "../../tests/cert_validator/fixtures/nist_pkits/certs/ValidCertificatePathTest1EE.crt"
+        );
+        let roots =
+            vec![
+                pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, root)
+                    .unwrap(),
+            ];
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut chain = json!([STANDARD.encode(leaf), STANDARD.encode(ca)]);
+        assert_eq!(
+            validate_certificate_chain(Some(&chain), &roots, now).unwrap(),
+            leaf.to_vec()
+        );
+
+        // Admission-only mutation; the unchanged chain above supplies the
+        // signed positive case for the helper used by both JWT consumers.
+        let mut certificate = Certificate::from_der(ca).unwrap();
+        certificate
+            .tbs_certificate
+            .extensions
+            .as_mut()
+            .unwrap()
+            .retain(|extension| extension.extn_id.to_string() != "2.5.29.15");
+        chain[1] = json!(STANDARD.encode(certificate.to_der().unwrap()));
+        let error = validate_certificate_chain(Some(&chain), &roots, now).unwrap_err();
+        assert!(error.contains("InvalidKeyUsage"), "{error}");
+    }
 
     #[test]
     fn attested_key_rejection_covers_every_private_jwk_member() {

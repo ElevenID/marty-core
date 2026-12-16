@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use x509_cert::Certificate;
 
+use crate::policy::{CertificateValidationPolicy, DirectPinSelfSignature, TrustAnchorTreatment};
 use crate::{VerificationError, VerificationResult};
 
 /// Result of certificate chain validation.
@@ -155,6 +156,10 @@ pub struct ChainValidator {
     crls: Vec<Vec<u8>>,
     /// DER OCSP responses for certificate-bound authenticated checking.
     ocsp_responses: Vec<Vec<u8>>,
+    /// Governed policy is separate from the explicit legacy configuration API.
+    policy: Option<CertificateValidationPolicy>,
+    /// Set only after an exact configured leaf pin has matched.
+    directly_pinned: bool,
 }
 
 impl ChainValidator {
@@ -166,6 +171,8 @@ impl ChainValidator {
             config: ChainValidatorConfig::default(),
             crls: Vec::new(),
             ocsp_responses: Vec::new(),
+            policy: None,
+            directly_pinned: false,
         }
     }
 
@@ -177,6 +184,8 @@ impl ChainValidator {
             config,
             crls: Vec::new(),
             ocsp_responses: Vec::new(),
+            policy: None,
+            directly_pinned: false,
         }
     }
 
@@ -188,7 +197,50 @@ impl ChainValidator {
             config,
             crls: self.crls.clone(),
             ocsp_responses: self.ocsp_responses.clone(),
+            policy: self.policy.clone(),
+            directly_pinned: self.directly_pinned,
         }
+    }
+
+    /// Apply concrete supported policy without resolving any protocol or trust source.
+    pub fn with_policy(
+        config: ChainValidatorConfig,
+        policy: CertificateValidationPolicy,
+    ) -> VerificationResult<Self> {
+        policy.validate().map_err(VerificationError::internal)?;
+        let mut validator = Self::with_config(config);
+        validator.policy = Some(policy);
+        Ok(validator)
+    }
+
+    /// Validate a chain whose leaf exactly matches a configured direct pin.
+    /// A presented terminus is used only for this exact leaf's supplied chain;
+    /// it never becomes authority for another certificate.
+    pub fn validate_pinned_chain_der(
+        &self,
+        chain_der: &[Vec<u8>],
+    ) -> VerificationResult<ChainValidationResult> {
+        let chain = chain_der
+            .iter()
+            .map(|der| {
+                Certificate::from_der(der)
+                    .map_err(|error| VerificationError::der_error(error.to_string()))
+            })
+            .collect::<VerificationResult<Vec<_>>>()?;
+        let Some(target) = chain.first() else {
+            return Ok(ChainValidationResult::failure(
+                "Empty certificate chain".into(),
+            ));
+        };
+        if self.policy.is_none() || !self.trust_anchors.iter().any(|pin| pin == target) {
+            return Ok(ChainValidationResult::failure(
+                "No exact governed issuer pin matched".into(),
+            ));
+        }
+        let mut pinned = self.configured(self.config.clone());
+        pinned.trust_anchors = vec![chain.last().expect("nonempty above").clone()];
+        pinned.directly_pinned = true;
+        pinned.validate_parsed_chain(&chain)
     }
 
     /// Add a trust anchor from PEM.
@@ -338,24 +390,11 @@ impl ChainValidator {
             }
         }
 
-        // Verify chain signatures
-        if let Err(e) = self.verify_chain_signatures(chain) {
+        // certval owns generic path validation. The candidate path is built only
+        // from the supplied chain and this validator's configured trust material.
+        if let Err(error) = self.validate_trusted_path(chain, now) {
             result.valid = false;
-            result.errors.push(e);
-        }
-        if let Err(e) = self.check_chain_constraints(chain) {
-            result.valid = false;
-            result.errors.push(e);
-        }
-
-        // Check key usage for end-entity
-        if let Err(e) = self.check_key_usage(end_entity) {
-            if self.config.required_key_usage.is_empty() {
-                result.warnings.push(format!("Key usage check: {}", e));
-            } else {
-                result.valid = false;
-                result.errors.push(format!("Key usage: {}", e));
-            }
+            result.errors.push(error);
         }
 
         // Check revocation if configured
@@ -370,19 +409,15 @@ impl ChainValidator {
                 }
             } else {
                 for (i, cert) in chain.iter().enumerate() {
-                    if self.is_configured_trust_anchor(cert) {
+                    if self.is_configured_trust_anchor(cert) && !(self.directly_pinned && i == 0) {
                         continue;
                     }
-                    match self.check_revocation(cert, chain) {
+                    match self.check_revocation(cert, chain, now) {
                         Ok(false) => {} // Not revoked
                         Ok(true) => {
                             let msg = format!("Certificate {} is revoked", i);
-                            if self.config.revocation_mode == "hard_fail" {
-                                result.valid = false;
-                                result.errors.push(msg);
-                            } else {
-                                result.warnings.push(msg);
-                            }
+                            result.valid = false;
+                            result.errors.push(msg);
                         }
                         Err(e) => {
                             let msg =
@@ -411,19 +446,17 @@ impl ChainValidator {
                 }
             } else {
                 for (index, cert) in chain.iter().enumerate() {
-                    if self.is_configured_trust_anchor(cert) {
+                    if self.is_configured_trust_anchor(cert)
+                        && !(self.directly_pinned && index == 0)
+                    {
                         continue;
                     }
-                    match self.check_ocsp_status(cert, chain) {
+                    match self.check_ocsp_status(cert, chain, now) {
                         Ok(false) => {}
                         Ok(true) => {
                             let message = format!("Certificate {index} is revoked by OCSP");
-                            if self.config.revocation_mode == "hard_fail" {
-                                result.valid = false;
-                                result.errors.push(message);
-                            } else {
-                                result.warnings.push(message);
-                            }
+                            result.valid = false;
+                            result.errors.push(message);
                         }
                         Err(error) => {
                             let message =
@@ -440,12 +473,6 @@ impl ChainValidator {
             }
         }
 
-        // Verify chain terminates at a trust anchor
-        if let Err(e) = self.verify_trust_anchor(chain) {
-            result.valid = false;
-            result.errors.push(e);
-        }
-
         Ok(result)
     }
 
@@ -453,283 +480,414 @@ impl ChainValidator {
         let not_before = cert.tbs_certificate.validity.not_before.to_system_time();
         let not_after = cert.tbs_certificate.validity.not_after.to_system_time();
 
-        if now < not_before {
+        let skew = Duration::from_secs(
+            self.policy
+                .as_ref()
+                .map_or(0, |policy| u64::from(policy.max_clock_skew_seconds)),
+        );
+        if now
+            .checked_add(skew)
+            .ok_or("Certificate clock skew is out of range")?
+            < not_before
+        {
             return Err("Certificate not yet valid".to_string());
         }
 
-        if now > not_after {
+        if now
+            .checked_sub(skew)
+            .ok_or("Certificate clock skew is out of range")?
+            > not_after
+        {
             return Err("Certificate has expired".to_string());
         }
 
         Ok(())
     }
 
-    fn verify_chain_signatures(&self, chain: &[Certificate]) -> Result<(), String> {
-        // Verify each certificate is signed by the next one in the chain
-        for i in 0..chain.len().saturating_sub(1) {
-            let subject_cert = &chain[i];
-            let issuer_cert = &chain[i + 1];
+    fn validate_trusted_path(&self, chain: &[Certificate], now: SystemTime) -> Result<(), String> {
+        let last = chain.last().ok_or("Empty certificate chain")?;
+        if self.trust_anchors.is_empty() {
+            return Err("No trust anchors configured".to_string());
+        }
 
-            // Check issuer/subject match
-            if subject_cert.tbs_certificate.issuer != issuer_cert.tbs_certificate.subject {
-                return Err(format!(
-                    "Chain broken: cert {} issuer '{}' != cert {} subject '{}'",
-                    i,
-                    subject_cert.tbs_certificate.issuer,
-                    i + 1,
-                    issuer_cert.tbs_certificate.subject
-                ));
+        let mut failures = Vec::new();
+        let mut try_path = |anchor: &Certificate, intermediate: Option<&Certificate>| {
+            let mut candidate: Vec<_> = chain.iter().collect();
+            if let Some(intermediate) = intermediate {
+                candidate.push(intermediate);
             }
+            if candidate.last().is_none_or(|last| *last != anchor) {
+                candidate.push(anchor);
+            }
+            match self.validate_certval_path(&candidate, chain.len(), now) {
+                Ok(()) => true,
+                Err(error) => {
+                    failures.push(error);
+                    false
+                }
+            }
+        };
 
-            // Verify signature
-            if let Err(e) = verify_certificate_signature(subject_cert, issuer_cert) {
-                return Err(format!(
-                    "Signature verification failed for cert {}: {}",
-                    i, e
-                ));
+        // Preserve the caller's complete, ordered chain. A path builder that
+        // silently discarded one of those certificates would change this API.
+        for anchor in &self.trust_anchors {
+            if ((last == anchor
+                && (self.directly_pinned
+                    || last.tbs_certificate.subject == last.tbs_certificate.issuer))
+                || last.tbs_certificate.issuer == anchor.tbs_certificate.subject)
+                && try_path(anchor, None)
+            {
+                return Ok(());
+            }
+        }
+        // Preserve the existing optional, configured intermediate completion.
+        for intermediate in &self.intermediates {
+            if intermediate.tbs_certificate.subject != last.tbs_certificate.issuer {
+                continue;
+            }
+            for anchor in &self.trust_anchors {
+                if anchor.tbs_certificate.subject == intermediate.tbs_certificate.issuer
+                    && try_path(anchor, Some(intermediate))
+                {
+                    return Ok(());
+                }
             }
         }
 
-        Ok(())
+        if failures.is_empty() {
+            Err(format!(
+                "No trust anchor found for issuer: {}",
+                last.tbs_certificate.issuer
+            ))
+        } else {
+            Err(format!(
+                "Certificate chain did not validate against a configured trust anchor: {}",
+                failures.join("; ")
+            ))
+        }
     }
 
-    fn check_chain_constraints(&self, chain: &[Certificate]) -> Result<(), String> {
-        use x509_cert::ext::pkix::{BasicConstraints, KeyUsage as X509KeyUsage};
+    fn validate_certval_path(
+        &self,
+        chain: &[&Certificate],
+        supplied_len: usize,
+        now: SystemTime,
+    ) -> Result<(), String> {
+        use certval::{
+            CertificationPath, CertificationPathSettings, KeyUsageSettings, PDVCertificate,
+            PDVTrustAnchorChoice, PkiEnvironment, TimeOfInterest,
+        };
+        use x509_cert::ext::pkix::BasicConstraints;
 
-        const UNDERSTOOD_CRITICAL_EXTENSIONS: &[&str] = &[
-            "2.5.29.9",           // subjectDirectoryAttributes
-            "2.5.29.14",          // subjectKeyIdentifier
-            "2.5.29.15",          // keyUsage
-            "2.5.29.16",          // privateKeyUsagePeriod
-            "2.5.29.17",          // subjectAltName
-            "2.5.29.18",          // issuerAltName
-            "2.5.29.19",          // basicConstraints
-            "2.5.29.30",          // nameConstraints (rejected below until enforced)
-            "2.5.29.31",          // cRLDistributionPoints
-            "2.5.29.32",          // certificatePolicies
-            "2.5.29.33",          // policyMappings (rejected below)
-            "2.5.29.35",          // authorityKeyIdentifier
-            "2.5.29.36",          // policyConstraints (rejected below)
-            "2.5.29.37",          // extendedKeyUsage
-            "2.5.29.46",          // freshestCRL
-            "2.5.29.54",          // inhibitAnyPolicy (rejected below)
-            "1.3.6.1.5.5.7.1.1",  // authorityInfoAccess
-            "1.3.6.1.5.5.7.1.11", // subjectInfoAccess
-        ];
-        const UNIMPLEMENTED_CONSTRAINTS: &[&str] =
-            &["2.5.29.30", "2.5.29.33", "2.5.29.36", "2.5.29.54"];
+        let target = chain.first().ok_or("Empty certificate chain")?;
+        let anchor = chain.last().ok_or("No trust anchor configured")?;
 
-        for (index, cert) in chain.iter().enumerate() {
-            if cert.tbs_certificate.signature.oid != cert.signature_algorithm.oid {
-                return Err(format!(
-                    "Certificate {index} inner and outer signature algorithms differ"
-                ));
-            }
-            let mut seen = std::collections::HashSet::new();
-            for extension in cert
+        // Check the completed candidate, including selected configured material,
+        // before interpreting extensions. Unused store entries do not affect it.
+        for (index, certificate) in chain.iter().enumerate() {
+            let mut oids = std::collections::BTreeSet::new();
+            for extension in certificate
                 .tbs_certificate
                 .extensions
                 .as_deref()
                 .unwrap_or_default()
             {
-                let oid = extension.extn_id.to_string();
-                if !seen.insert(oid.clone()) {
-                    return Err(format!("Certificate {index} has duplicate extension {oid}"));
+                if !oids.insert(extension.extn_id) {
+                    return Err(format!(
+                        "Certificate {index} has duplicate extension {}",
+                        extension.extn_id
+                    ));
                 }
-                if extension.critical && !UNDERSTOOD_CRITICAL_EXTENSIONS.contains(&oid.as_str()) {
+            }
+        }
+
+        if let Some(policy) = &self.policy {
+            if chain.len() > usize::from(policy.max_chain_depth) {
+                return Err("Certificate chain exceeds the governed maximum depth".into());
+            }
+            if !policy.allow_self_signed
+                && target.tbs_certificate.subject == target.tbs_certificate.issuer
+            {
+                return Err("Self-issued target is not allowed by the governed policy".into());
+            }
+            for certificate in chain {
+                policy.check_public_key(certificate)?;
+            }
+            if self.directly_pinned
+                && policy.certificate_policy.direct_pin_self_signature
+                    == DirectPinSelfSignature::Require
+            {
+                if target.tbs_certificate.subject != target.tbs_certificate.issuer {
+                    return Err(
+                        "Pinned target does not have the required self-issued identity".into(),
+                    );
+                }
+                let encoded = target.to_der().map_err(|error| error.to_string())?;
+                if !marty_crypto::certificate::verify_certificate_signature(&encoded, &encoded)
+                    .map_err(|error| error.to_string())?
+                {
+                    return Err("Pinned target self-signature is invalid".into());
+                }
+                policy.check_signature_algorithm(target)?;
+            }
+            for certificate in chain.iter().skip(1) {
+                let usage = certificate
+                    .tbs_certificate
+                    .get::<x509_cert::ext::pkix::KeyUsage>()
+                    .map_err(|_| "Invalid CA KeyUsage")?;
+                match usage {
+                    Some((_, usage)) if !usage.key_cert_sign() => {
+                        return Err("CA KeyUsage lacks keyCertSign".into())
+                    }
+                    None if policy.require_key_usage => {
+                        return Err("CA certificate lacks required KeyUsage".into())
+                    }
+                    _ => {}
+                }
+            }
+            for certificate in chain.iter().take(chain.len().saturating_sub(1)) {
+                policy.check_signature_algorithm(certificate)?;
+            }
+            if chain.len() == 1
+                && (!self.directly_pinned
+                    || policy.certificate_policy.direct_pin_self_signature
+                        == DirectPinSelfSignature::Require)
+            {
+                policy.check_signature_algorithm(target)?;
+            }
+            // The document-signing target's digitalSignature usage is mandatory
+            // independently of the CA certificate-signing requirement.
+            let usage = target
+                .tbs_certificate
+                .get::<x509_cert::ext::pkix::KeyUsage>()
+                .map_err(|_| "Invalid target KeyUsage")?
+                .ok_or("Target certificate lacks KeyUsage")?
+                .1;
+            if !usage.digital_signature() {
+                return Err("Target KeyUsage lacks digitalSignature".into());
+            }
+            if policy.certificate_policy.trust_anchor_validity == TrustAnchorTreatment::Always {
+                self.check_validity(anchor, now)?;
+            }
+            if chain.len() > supplied_len {
+                for certificate in chain
+                    .iter()
+                    .skip(supplied_len)
+                    .take(chain.len() - supplied_len - 1)
+                {
+                    self.check_validity(certificate, now)?;
+                }
+            }
+        }
+
+        // Keep 11ID's supplied-chain and document-profile admission rules.
+        for (index, certificate) in chain.iter().take(supplied_len).enumerate() {
+            // Preserve exact supplied-name linkage; certval also supports
+            // normalized DN comparison, which has not been qualified here.
+            if index > 0
+                && chain[index - 1].tbs_certificate.issuer != certificate.tbs_certificate.subject
+            {
+                return Err(format!(
+                    "Chain broken: cert {} issuer does not match cert {index} subject",
+                    index - 1
+                ));
+            }
+            // Keep the existing exact-name definition of self-issued when
+            // counting subordinate CAs. certval normalizes those names too.
+            if index > 0 {
+                if let Some((_, constraints)) = certificate
+                    .tbs_certificate
+                    .get::<BasicConstraints>()
+                    .map_err(|error| format!("Invalid BasicConstraints: {error}"))?
+                {
+                    if let Some(limit) = constraints.path_len_constraint {
+                        let subordinate_count = chain[1..index]
+                            .iter()
+                            .filter(|cert| {
+                                cert.tbs_certificate.subject != cert.tbs_certificate.issuer
+                            })
+                            .count();
+                        if subordinate_count > usize::from(limit) {
+                            return Err(format!(
+                                "CA certificate {index} pathLenConstraint {limit} was exceeded"
+                            ));
+                        }
+                    }
+                }
+            }
+            // certval checks path signatures, but an explicitly supplied trust
+            // anchor is outside that loop. Keep its existing admission check.
+            if certificate.tbs_certificate.signature.oid != certificate.signature_algorithm.oid {
+                return Err(format!(
+                    "Certificate {index} inner and outer signature algorithms differ"
+                ));
+            }
+            for extension in certificate
+                .tbs_certificate
+                .extensions
+                .as_deref()
+                .unwrap_or_default()
+            {
+                // certval can process these constraints, but keep the previous
+                // admission restriction until those document profiles are
+                // qualified separately from this backend migration.
+                let oid = extension.extn_id.to_string();
+                // certval rejects unprocessed critical extensions. Its anchor
+                // handling permits CMS content constraints for callers that
+                // enforce them separately; this verifier does not support them.
+                if extension.critical && oid == "1.3.6.1.5.5.7.1.18" {
                     return Err(format!(
                         "Certificate {index} has unsupported critical extension {oid}"
                     ));
                 }
-                if UNIMPLEMENTED_CONSTRAINTS.contains(&oid.as_str()) {
+                if matches!(
+                    oid.as_str(),
+                    "2.5.29.30" | "2.5.29.33" | "2.5.29.36" | "2.5.29.54"
+                ) {
                     return Err(format!(
                         "Certificate {index} contains constraint extension {oid} that cannot yet be safely enforced"
                     ));
                 }
             }
-
-            if index == 0 && chain.len() > 1 {
-                if let Some((_, constraints)) = cert
-                    .tbs_certificate
-                    .get::<BasicConstraints>()
-                    .map_err(|error| format!("Invalid end-entity BasicConstraints: {error}"))?
-                {
-                    if constraints.ca {
-                        return Err("End-entity certificate is marked as a CA".to_string());
-                    }
-                }
-            }
         }
-
-        for issuer_index in 1..chain.len() {
-            let issuer = &chain[issuer_index];
-            let constraints = issuer
+        if supplied_len > 1
+            && target
                 .tbs_certificate
                 .get::<BasicConstraints>()
-                .map_err(|error| {
-                    format!("Invalid BasicConstraints on CA certificate {issuer_index}: {error}")
-                })?
-                .ok_or_else(|| format!("CA certificate {issuer_index} lacks BasicConstraints"))?
+                .map_err(|error| format!("Invalid end-entity BasicConstraints: {error}"))?
+                .is_some_and(|(_, constraints)| constraints.ca)
+        {
+            return Err("End-entity certificate is marked as a CA".to_string());
+        }
+        // An explicitly supplied issuer/root was previously required to be a
+        // CA. Generic path validators treat a trust anchor as an input instead
+        // of a path certificate, so retain that admission rule here.
+        if supplied_len > 1 && supplied_len == chain.len() {
+            let constraints = anchor
+                .tbs_certificate
+                .get::<BasicConstraints>()
+                .map_err(|error| format!("Invalid trust anchor BasicConstraints: {error}"))?
+                .ok_or("CA certificate lacks BasicConstraints")?
                 .1;
             if !constraints.ca {
-                return Err(format!(
-                    "Certificate {issuer_index} is not authorized as a CA"
-                ));
-            }
-            if let Some((_, key_usage)) =
-                issuer
-                    .tbs_certificate
-                    .get::<X509KeyUsage>()
-                    .map_err(|error| {
-                        format!("Invalid KeyUsage on CA certificate {issuer_index}: {error}")
-                    })?
-            {
-                if !key_usage.key_cert_sign() {
-                    return Err(format!(
-                        "CA certificate {issuer_index} KeyUsage lacks keyCertSign"
-                    ));
-                }
-            }
-            if let Some(path_len) = constraints.path_len_constraint {
-                let subordinate_ca_count = chain[1..issuer_index]
-                    .iter()
-                    .filter(|certificate| {
-                        certificate.tbs_certificate.subject != certificate.tbs_certificate.issuer
-                    })
-                    .count();
-                if subordinate_ca_count > path_len as usize {
-                    return Err(format!(
-                        "CA certificate {issuer_index} pathLenConstraint {path_len} was exceeded"
-                    ));
-                }
+                return Err("Certificate is not authorized as a CA".to_string());
             }
         }
 
-        Ok(())
-    }
-
-    fn verify_trust_anchor(&self, chain: &[Certificate]) -> Result<(), String> {
-        if self.trust_anchors.is_empty() {
-            return Err("No trust anchors configured".to_string());
-        }
-
-        // Guard against empty chain
-        if chain.is_empty() {
-            return Err("Certificate chain is empty".to_string());
-        }
-
-        // Get the last certificate in the chain (closest to root)
-        // Safe to unwrap since we checked for empty chain above
-        let last_cert = chain.last().expect("chain is not empty");
-        let last_issuer = &last_cert.tbs_certificate.issuer;
-
-        // Check if it's self-signed (root CA)
-        let last_subject = &last_cert.tbs_certificate.subject;
-        if last_issuer == last_subject {
-            // Self-signed, check if it's in our trust anchors
-            for anchor in &self.trust_anchors {
-                if &anchor.tbs_certificate.subject == last_subject {
-                    // Verify it's the same certificate
-                    let last_der = last_cert
-                        .to_der()
-                        .map_err(|error| format!("Failed to encode chain root: {error}"))?;
-                    let anchor_der = anchor
-                        .to_der()
-                        .map_err(|error| format!("Failed to encode trust anchor: {error}"))?;
-                    if last_der == anchor_der {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-
-        // Check if the chain's root is signed by a trust anchor
-        for anchor in &self.trust_anchors {
-            if &anchor.tbs_certificate.subject == last_issuer
-                && verify_certificate_signature(last_cert, anchor).is_ok()
-            {
-                return Ok(());
-            }
-        }
-
-        // Check if any intermediate + trust anchor combination works
-        for intermediate in &self.intermediates {
-            if &intermediate.tbs_certificate.subject == last_issuer
-                && verify_certificate_signature(last_cert, intermediate).is_ok()
-            {
-                // Now check if intermediate chains to a trust anchor
-                let int_issuer = &intermediate.tbs_certificate.issuer;
-                for anchor in &self.trust_anchors {
-                    if &anchor.tbs_certificate.subject == int_issuer
-                        && verify_certificate_signature(intermediate, anchor).is_ok()
-                    {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-
-        Err(format!("No trust anchor found for issuer: {last_issuer}"))
-    }
-
-    fn check_key_usage(&self, cert: &Certificate) -> Result<(), String> {
-        use const_oid::db::rfc5280::ID_CE_KEY_USAGE;
-        use der::Decode;
-
-        if self.config.required_key_usage.is_empty() {
-            return Ok(());
-        }
-
-        let extensions = match &cert.tbs_certificate.extensions {
-            Some(exts) => exts,
-            None => {
-                // Certificate has no extensions at all — RFC 5280 §4.2.1.3:
-                // KeyUsage is optional. When absent, no usage constraint applies.
-                return Ok(());
-            }
+        let decode = |certificate: &Certificate| -> Result<PDVCertificate, String> {
+            let encoded = certificate
+                .to_der()
+                .map_err(|error| format!("Failed to encode path certificate: {error}"))?;
+            PDVCertificate::try_from(encoded.as_slice())
+                .map_err(|error| format!("Invalid path certificate: {error}"))
         };
-
-        let ku_ext = extensions.iter().find(|ext| ext.extn_id == ID_CE_KEY_USAGE);
-
-        let ku_ext = match ku_ext {
-            Some(ext) => ext,
-            None => {
-                // RFC 5280 §4.2.1.3: KeyUsage is optional. When absent,
-                // the certificate is not constrained to any particular usage.
-                return Ok(());
-            }
+        let anchor_der = anchor
+            .to_der()
+            .map_err(|error| format!("Failed to encode trust anchor: {error}"))?;
+        let trust_anchor = PDVTrustAnchorChoice::try_from(anchor_der.as_slice())
+            .map_err(|error| format!("Invalid trust anchor: {error}"))?;
+        let intermediates = if chain.len() > 1 {
+            chain[1..chain.len() - 1]
+                .iter()
+                .rev()
+                .map(|certificate| decode(certificate))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
         };
+        let path = CertificationPath::new(trust_anchor, intermediates, decode(target)?);
 
-        // KeyUsage is a BIT STRING (RFC 5280 §4.2.1.3)
-        let ku_bits = der::asn1::BitString::from_der(ku_ext.extn_value.as_bytes())
-            .map_err(|e| format!("Failed to parse KeyUsage extension: {e}"))?;
-        let raw = ku_bits.raw_bytes();
+        let mut settings = CertificationPathSettings::new();
+        // Every anchor above was selected from self.trust_anchors. No system or
+        // WebPKI trust store is consulted, and no caller-supplied root is promoted.
+        settings.set_require_ta_store(false);
+        settings.set_enforce_trust_anchor_constraints(
+            !(self.directly_pinned && chain.len() == 1)
+                && ((supplied_len > 1 && supplied_len == chain.len())
+                    || self.policy.as_ref().is_some_and(|policy| {
+                        policy.certificate_policy.trust_anchor_constraints
+                            == TrustAnchorTreatment::Always
+                    })),
+        );
+        // The existing policy checks exact SystemTime validity on supplied
+        // certificates above, including an explicitly supplied root. A configured
+        // anchor omitted by the caller is not subject to certificate expiry.
+        settings.set_enforce_trust_anchor_validity(false);
+        // Algorithm/key policy remains in the existing Marty crypto provider;
+        // adopting certval must not silently introduce its default RSA floor.
+        settings.set_min_rsa_modulus_bits(
+            self.policy
+                .as_ref()
+                .map_or(0, |policy| policy.min_key_size_rsa),
+        );
+        settings.set_initial_path_length_constraint(u8::MAX);
+        // CRL/OCSP policy remains in the authenticated Marty adapters below:
+        // separate switches, freshness, all supplied evidence, and hard/soft fail.
+        settings.set_check_revocation_status(false);
+        let unix_seconds = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        settings.set_time_of_interest(
+            if self
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.max_clock_skew_seconds != 0)
+            {
+                // Every selected non-anchor and each policy-covered anchor has
+                // already passed the exact SystemTime check with this skew.
+                TimeOfInterest::disabled()
+            } else {
+                TimeOfInterest::from_unix_secs(unix_seconds)
+                    .map_err(|error| format!("Invalid validation time: {error}"))?
+            },
+        );
 
-        for required in &self.config.required_key_usage {
-            let (byte_idx, bit_mask) = match required {
-                KeyUsage::DigitalSignature => (0, 0x80),
-                KeyUsage::NonRepudiation => (0, 0x40),
-                KeyUsage::KeyEncipherment => (0, 0x20),
-                KeyUsage::DataEncipherment => (0, 0x10),
-                KeyUsage::KeyAgreement => (0, 0x08),
-                KeyUsage::KeyCertSign => (0, 0x04),
-                KeyUsage::CrlSign => (0, 0x02),
-                KeyUsage::EncipherOnly => (0, 0x01),
-                KeyUsage::DecipherOnly => (1, 0x80),
-            };
-            let byte_val = raw.get(byte_idx).copied().unwrap_or(0);
-            if byte_val & bit_mask == 0 {
-                return Err(format!(
-                    "Certificate missing required key usage: {:?}",
-                    required
-                ));
-            }
-        }
+        let usage_bits = self
+            .config
+            .required_key_usage
+            .iter()
+            .fold(0u16, |bits, usage| {
+                bits | match usage {
+                    KeyUsage::DigitalSignature => 1 << 0,
+                    KeyUsage::NonRepudiation => 1 << 1,
+                    KeyUsage::KeyEncipherment => 1 << 2,
+                    KeyUsage::DataEncipherment => 1 << 3,
+                    KeyUsage::KeyAgreement => 1 << 4,
+                    KeyUsage::KeyCertSign => 1 << 5,
+                    KeyUsage::CrlSign => 1 << 6,
+                    KeyUsage::EncipherOnly => 1 << 7,
+                    KeyUsage::DecipherOnly => 1 << 8,
+                }
+            });
+        settings.set_target_key_usage(KeyUsageSettings::new_truncated(usage_bits));
 
-        Ok(())
+        let mut environment = PkiEnvironment::new();
+        let pin_without_self_signature = self.directly_pinned
+            && chain.len() == 1
+            && self.policy.as_ref().is_some_and(|policy| {
+                policy.certificate_policy.direct_pin_self_signature
+                    == DirectPinSelfSignature::NotRequired
+            });
+        environment.add_validate_path_callback(if pin_without_self_signature {
+            validate_exact_pin_constraints
+        } else {
+            certval::validate_path_rfc5280
+        });
+        crate::crypto_provider::populate_crypto_providers(&mut environment);
+        let (_, _, outcome) = certval::validate_one_path_local(&environment, &settings, &path);
+        outcome.map_err(certval_error)
     }
 
-    fn check_revocation(&self, cert: &Certificate, chain: &[Certificate]) -> Result<bool, String> {
+    fn check_revocation(
+        &self,
+        cert: &Certificate,
+        chain: &[Certificate],
+        now: SystemTime,
+    ) -> Result<bool, String> {
+        let now = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "Revocation observation precedes Unix epoch")?
+            .as_secs();
         let cert_der = cert
             .to_der()
             .map_err(|e| format!("Failed to encode certificate for revocation check: {e}"))?;
@@ -752,10 +910,14 @@ impl ChainValidator {
                 let issuer_der = issuer
                     .to_der()
                     .map_err(|e| format!("Failed to encode CRL issuer: {e}"))?;
-                match marty_crypto::crl::validate_crl_for_certificate(
+                match marty_crypto::crl::validate_crl_for_certificate_at_with_skew(
                     crl_der,
                     &cert_der,
                     &issuer_der,
+                    now,
+                    self.policy
+                        .as_ref()
+                        .map_or(300, |policy| u64::from(policy.max_clock_skew_seconds)),
                 ) {
                     Ok(status) => {
                         valid_evidence = true;
@@ -777,7 +939,16 @@ impl ChainValidator {
         }
     }
 
-    fn check_ocsp_status(&self, cert: &Certificate, chain: &[Certificate]) -> Result<bool, String> {
+    fn check_ocsp_status(
+        &self,
+        cert: &Certificate,
+        chain: &[Certificate],
+        now: SystemTime,
+    ) -> Result<bool, String> {
+        let now = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "Revocation observation precedes Unix epoch")?
+            .as_secs();
         let cert_der = cert
             .to_der()
             .map_err(|error| format!("Failed to encode certificate for OCSP: {error}"))?;
@@ -800,10 +971,14 @@ impl ChainValidator {
                 let issuer_der = issuer
                     .to_der()
                     .map_err(|error| format!("Failed to encode OCSP issuer: {error}"))?;
-                match marty_crypto::ocsp::validate_ocsp_response(
+                match marty_crypto::ocsp::validate_ocsp_response_at_with_skew(
                     response_der,
                     &cert_der,
                     &issuer_der,
+                    now,
+                    self.policy
+                        .as_ref()
+                        .map_or(300, |policy| u64::from(policy.max_clock_skew_seconds)),
                 ) {
                     Ok(response) => match response.cert_status {
                         marty_crypto::ocsp::OcspCertStatus::Good => valid_good_evidence = true,
@@ -845,25 +1020,463 @@ impl Default for ChainValidator {
     }
 }
 
-/// Verify that a certificate's signature was created by the issuer.
-fn verify_certificate_signature(
-    subject: &Certificate,
-    issuer: &Certificate,
-) -> VerificationResult<()> {
-    let valid = marty_crypto::certificate::verify_parsed_certificate_signature(subject, issuer)?;
-
-    if valid {
-        Ok(())
-    } else {
-        Err(VerificationError::internal(
-            "Certificate signature verification failed".to_string(),
-        ))
+/// Exact issuer-key pinning authenticates identity independently of a certificate
+/// self-signature. Still run generic structural, usage and critical-extension
+/// processing; only name chaining and the unneeded self-signature are absent.
+fn validate_exact_pin_constraints(
+    environment: &certval::PkiEnvironment,
+    settings: &certval::CertificationPathSettings,
+    path: &certval::CertificationPath,
+    results: &mut certval::CertificationPathResults,
+) -> certval::Result<()> {
+    use certval::ExtensionProcessing;
+    certval::check_validity(environment, settings, path, results)?;
+    certval::check_excluded_keys(environment, settings, path, results)?;
+    certval::check_key_sizes(environment, settings, path, results)?;
+    certval::check_basic_constraints(environment, settings, path, results)?;
+    certval::validator::policy_graph::check_certificate_policies_graph(
+        environment,
+        settings,
+        path,
+        results,
+    )?;
+    certval::check_key_usage(environment, settings, path, results)?;
+    certval::check_extended_key_usage(environment, settings, path, results)?;
+    // A direct document-signer pin has no hostname/issuer-name selection step.
+    // Generic critical processing below still decodes these name extensions.
+    let mut processed = results.get_processed_extensions();
+    for oid in [
+        der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.17"),
+        der_certval::asn1::ObjectIdentifier::new_unwrap("2.5.29.18"),
+    ] {
+        // Decode before recording processing; exact pin identity does not use names.
+        path.target.get_extension(&oid)?;
+        processed.insert(oid);
     }
+    results.set_processed_extensions(processed);
+    certval::check_critical_extensions(environment, settings, path, results)?;
+    results.set_validation_status(certval::PathValidationStatus::Valid);
+    Ok(())
+}
+
+/// Keep stable, human-readable error categories at the public Marty boundary.
+fn certval_error(error: certval::Error) -> String {
+    use certval::{Error, PathValidationStatus as Status};
+
+    let detail = match error {
+        Error::PathValidation(Status::NameChainingFailure) => {
+            "Chain broken: certificate issuer and subject do not match"
+        }
+        Error::PathValidation(Status::SignatureVerificationFailure) => {
+            "Certificate signature verification failed"
+        }
+        Error::PathValidation(Status::InvalidNotBeforeDate) => "Certificate not yet valid",
+        Error::PathValidation(Status::InvalidNotAfterDate) => "Certificate has expired",
+        Error::PathValidation(Status::MissingBasicConstraints) => {
+            "CA certificate lacks BasicConstraints"
+        }
+        Error::PathValidation(Status::InvalidBasicConstraints) => {
+            "Certificate is not authorized as a CA"
+        }
+        Error::PathValidation(Status::InvalidKeyUsage) => {
+            "Certificate KeyUsage lacks keyCertSign or a required end-entity usage"
+        }
+        Error::PathValidation(Status::InvalidPathLength) => {
+            "Certificate pathLenConstraint was exceeded"
+        }
+        Error::PathValidation(Status::UnprocessedCriticalExtension) => {
+            "Certificate has unsupported critical extension"
+        }
+        _ => return format!("Certificate path validation failed: {error}"),
+    };
+    format!("{detail} ({error:?})")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PKITS_ROOT: &[u8] = include_bytes!(
+        "../../tests/cert_validator/fixtures/nist_pkits/certs/TrustAnchorRootCertificate.crt"
+    );
+    const PKITS_CA: &[u8] =
+        include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/GoodCACert.crt");
+    const PKITS_LEAF: &[u8] = include_bytes!(
+        "../../tests/cert_validator/fixtures/nist_pkits/certs/ValidCertificatePathTest1EE.crt"
+    );
+
+    fn pkits_validator(config: ChainValidatorConfig) -> ChainValidator {
+        let mut validator = ChainValidator::with_config(ChainValidatorConfig {
+            validation_moment: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            ..config
+        });
+        validator.add_trust_anchor_der(PKITS_ROOT).unwrap();
+        validator
+    }
+
+    #[test]
+    fn signed_public_chain_validates_with_supplied_or_configured_issuers() {
+        let mut validator = pkits_validator(ChainValidatorConfig::default());
+        for chain in [
+            vec![PKITS_LEAF.to_vec(), PKITS_CA.to_vec(), PKITS_ROOT.to_vec()],
+            vec![PKITS_LEAF.to_vec(), PKITS_CA.to_vec()],
+        ] {
+            let result = validator.validate_chain_der(&chain).unwrap();
+            assert!(result.valid, "signed public chain: {:?}", result.errors);
+            assert_eq!(result.chain_depth, chain.len());
+            assert!(result
+                .subject
+                .unwrap()
+                .contains("Valid EE Certificate Test1"));
+        }
+
+        validator.add_intermediate_der(PKITS_CA).unwrap();
+        let result = validator
+            .validate_chain_der(&[PKITS_LEAF.to_vec()])
+            .unwrap();
+        assert!(result.valid, "configured issuer: {:?}", result.errors);
+        assert_eq!(result.chain_depth, 1);
+    }
+
+    #[test]
+    fn duplicate_extensions_reject_only_the_affected_candidate() {
+        let chain =
+            [PKITS_LEAF, PKITS_CA, PKITS_ROOT].map(|der| Certificate::from_der(der).unwrap());
+        // Admission-only metadata changes, not new signed-chain fixtures.
+        // Unknown noncritical extensions still must be unique within a certificate.
+        let duplicate = |certificate: &Certificate| {
+            let mut certificate = certificate.clone();
+            let extension = x509_cert::ext::Extension {
+                extn_id: const_oid::ObjectIdentifier::new_unwrap("1.2.3.4.56789"),
+                critical: false,
+                extn_value: der::asn1::OctetString::new([0x05, 0x00]).unwrap(),
+            };
+            let extensions = certificate.tbs_certificate.extensions.as_mut().unwrap();
+            extensions.extend([extension.clone(), extension]);
+            certificate
+        };
+        // Supplied target, CA and root; omitted anchor; configured intermediate.
+        for (supplied_len, index) in [(3, 0), (3, 1), (3, 2), (2, 2), (1, 1)] {
+            let mut candidate = chain.clone();
+            candidate[index] = duplicate(&candidate[index]);
+            let mut validator = pkits_validator(ChainValidatorConfig::default());
+            validator.trust_anchors = vec![candidate[2].clone()];
+            validator.intermediates = vec![candidate[1].clone()];
+            let supplied = candidate[..supplied_len]
+                .iter()
+                .map(|certificate| certificate.to_der().unwrap())
+                .collect::<Vec<_>>();
+            let result = validator.validate_chain_der(&supplied).unwrap();
+            assert!(
+                !result.valid
+                    && result.errors.join("; ").contains(&format!(
+                        "Certificate {index} has duplicate extension 1.2.3.4.56789"
+                    )),
+                "supplied={supplied_len}, duplicate={index}: {result:?}"
+            );
+        }
+
+        let mut validator = pkits_validator(ChainValidatorConfig::default());
+        validator.trust_anchors.insert(0, duplicate(&chain[2]));
+        validator.intermediates = vec![duplicate(&chain[1]), chain[1].clone()];
+        let result = validator
+            .validate_chain_der(&[PKITS_LEAF.to_vec()])
+            .unwrap();
+        assert!(result.valid, "valid alternative: {:?}", result.errors);
+    }
+
+    #[test]
+    fn governed_pin_checks_authenticated_ocsp_at_the_selected_clock() {
+        use crate::policy::{
+            CertificateRolePolicy, CertificateValidationPolicy, DirectPinSelfSignature,
+            TrustAnchorTreatment,
+        };
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../marty-crypto/tests/fixtures/ocsp_authenticated_public.json"
+        ))
+        .unwrap();
+        let decode = |field: &str| {
+            let value = fixture[field].as_str().unwrap();
+            (0..value.len())
+                .step_by(2)
+                .map(|offset| u8::from_str_radix(&value[offset..offset + 2], 16).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let leaf = decode("leaf_der_hex");
+        let root = decode("issuer_der_hex");
+        let mut policy = CertificateValidationPolicy {
+            allowed_algorithms: vec!["ES256".into()],
+            min_key_size_rsa: 2048,
+            min_key_size_ec: 256,
+            require_key_usage: true,
+            max_chain_depth: 2,
+            allow_self_signed: false,
+            max_clock_skew_seconds: 0,
+            certificate_policy: CertificateRolePolicy {
+                trust_anchor_validity: TrustAnchorTreatment::Always,
+                trust_anchor_constraints: TrustAnchorTreatment::Always,
+                direct_pin_self_signature: DirectPinSelfSignature::NotRequired,
+            },
+        };
+        let config = ChainValidatorConfig {
+            check_ocsp: true,
+            revocation_mode: "soft_fail".into(),
+            validation_moment: Some(
+                UNIX_EPOCH + Duration::from_secs(fixture["valid_at_unix"].as_u64().unwrap()),
+            ),
+            ..Default::default()
+        };
+        let mut validator = ChainValidator::with_policy(config.clone(), policy.clone()).unwrap();
+        validator.add_trust_anchor_der(&leaf).unwrap();
+        validator
+            .add_ocsp_response_der(&decode("good_response_der_hex"))
+            .unwrap();
+        let chain = [leaf.clone(), root.clone()];
+        let good = validator.validate_pinned_chain_der(&chain).unwrap();
+        assert!(good.valid && good.warnings.is_empty(), "{good:?}");
+        validator.ocsp_responses = vec![decode("revoked_response_der_hex")];
+        assert!(!validator.validate_pinned_chain_der(&chain).unwrap().valid);
+        policy.certificate_policy.direct_pin_self_signature = DirectPinSelfSignature::Require;
+        let mut strict = ChainValidator::with_policy(config, policy).unwrap();
+        strict.add_trust_anchor_der(&leaf).unwrap();
+        strict
+            .add_ocsp_response_der(&decode("good_response_der_hex"))
+            .unwrap();
+        let rejected = strict.validate_pinned_chain_der(&chain).unwrap();
+        assert!(
+            !rejected.valid
+                && rejected
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("self-issued")),
+            "{rejected:?}"
+        );
+    }
+
+    #[test]
+    fn supplied_root_is_not_implicitly_trusted_and_supplied_order_is_preserved() {
+        let chain = vec![PKITS_LEAF.to_vec(), PKITS_CA.to_vec(), PKITS_ROOT.to_vec()];
+        let validator = ChainValidator::with_config(ChainValidatorConfig {
+            validation_moment: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            ..Default::default()
+        });
+        let result = validator.validate_chain_der(&chain).unwrap();
+        assert!(!result.valid);
+        assert!(result
+            .errors
+            .iter()
+            .any(|error| error.contains("No trust anchors")));
+
+        let validator = pkits_validator(ChainValidatorConfig::default());
+        let wrong_order = [PKITS_LEAF.to_vec(), PKITS_ROOT.to_vec(), PKITS_CA.to_vec()];
+        let result = validator.validate_chain_der(&wrong_order).unwrap();
+        assert!(
+            !result.valid,
+            "caller-supplied certificates must not be discarded"
+        );
+
+        let normalized_name_chain = [
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/ValidNameChainingWhitespaceTest3EE.crt").to_vec(),
+            PKITS_CA.to_vec(),
+            PKITS_ROOT.to_vec(),
+        ];
+        let result = validator
+            .validate_chain_der(&normalized_name_chain)
+            .unwrap();
+        assert!(!result.valid, "exact supplied DN linkage is retained");
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|error| error.contains("Chain broken")),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn signed_public_ca_without_key_cert_sign_is_rejected() {
+        let validator = pkits_validator(ChainValidatorConfig::default());
+        // Certificate-signing usage is required regardless of criticality.
+        let cases: [(&[u8], &[u8]); 2] = [
+            (
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidkeyUsageCriticalkeyCertSignFalseTest1EE.crt"),
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/keyUsageCriticalkeyCertSignFalseCACert.crt"),
+            ),
+            (
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidkeyUsageNotCriticalkeyCertSignFalseTest2EE.crt"),
+                include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/keyUsageNotCriticalkeyCertSignFalseCACert.crt"),
+            ),
+        ];
+        for (leaf, ca) in cases {
+            let result = validator
+                .validate_chain_der(&[leaf.to_vec(), ca.to_vec(), PKITS_ROOT.to_vec()])
+                .unwrap();
+            assert!(!result.valid);
+            assert!(
+                result
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("KeyUsage lacks keyCertSign")),
+                "{:?}",
+                result.errors
+            );
+        }
+    }
+
+    #[test]
+    fn existing_constraint_profile_admission_restriction_is_preserved() {
+        // This is a standards-valid public fixture. The backend migration does
+        // not also opt existing callers into a newly supported document profile.
+        let validator = pkits_validator(ChainValidatorConfig::default());
+        let result = validator.validate_chain_der(&[
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/ValidDNnameConstraintsTest1EE.crt").to_vec(),
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/nameConstraintsDN1CACert.crt").to_vec(),
+            PKITS_ROOT.to_vec(),
+        ]).unwrap();
+        assert!(!result.valid);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|error| error.contains("constraint extension 2.5.29.30")),
+            "{:?}",
+            result.errors
+        );
+
+        let result = validator.validate_chain_der(&[
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidUnknownCriticalCertificateExtensionTest2EE.crt").to_vec(),
+            PKITS_ROOT.to_vec(),
+        ]).unwrap();
+        assert!(!result.valid);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|error| error.contains("unsupported critical extension")),
+            "{:?}",
+            result.errors
+        );
+
+        let result = validator.validate_chain_der(&[
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/ValidUnknownNotCriticalCertificateExtensionTest1EE.crt").to_vec(),
+            PKITS_ROOT.to_vec(),
+        ]).unwrap();
+        assert!(
+            result.valid,
+            "unknown noncritical extension: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn unsigned_anchor_case_rejects_critical_cms_constraint_at_admission() {
+        // Admission-only case: add an extension to a parsed public anchor
+        // without re-signing it. This is not a new signed-chain fixture. Assert
+        // the specific content-policy rejection, not just generic invalidity.
+        let mut anchor = Certificate::from_der(PKITS_ROOT).unwrap();
+        anchor
+            .tbs_certificate
+            .extensions
+            .as_mut()
+            .unwrap()
+            .push(x509_cert::ext::Extension {
+                extn_id: const_oid::ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.18"),
+                critical: true,
+                extn_value: der::asn1::OctetString::new([0x30, 0x00]).unwrap(),
+            });
+        let mut validator = pkits_validator(ChainValidatorConfig::default());
+        validator.trust_anchors = vec![anchor.clone()];
+        let result = validator
+            .validate_parsed_chain(&[
+                Certificate::from_der(PKITS_LEAF).unwrap(),
+                Certificate::from_der(PKITS_CA).unwrap(),
+                anchor,
+            ])
+            .unwrap();
+        assert!(!result.valid);
+        assert!(
+            result.errors.iter().any(|error| {
+                error.contains("unsupported critical extension 1.3.6.1.5.5.7.1.18")
+            }),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn intermediate_without_key_usage_is_rejected() {
+        // Admission-only removal from a parsed public CA. Assert the KeyUsage
+        // failure before signature verification of the changed certificate.
+        let mut certificate = Certificate::from_der(PKITS_CA).unwrap();
+        certificate
+            .tbs_certificate
+            .extensions
+            .as_mut()
+            .unwrap()
+            .retain(|extension| extension.extn_id.to_string() != "2.5.29.15");
+        assert!(certificate
+            .tbs_certificate
+            .get::<x509_cert::ext::pkix::KeyUsage>()
+            .unwrap()
+            .is_none());
+        let result = pkits_validator(ChainValidatorConfig::default())
+            .validate_chain_der(&[PKITS_LEAF.to_vec(), certificate.to_der().unwrap()])
+            .unwrap();
+        assert!(
+            !result.valid && result.errors.join("; ").contains("InvalidKeyUsage"),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn supplied_path_length_limit_retains_numeric_diagnostic() {
+        let validator = pkits_validator(ChainValidatorConfig::default());
+        let result = validator.validate_chain_der(&[
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/InvalidpathLenConstraintTest5EE.crt").to_vec(),
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/pathLenConstraint0subCACert.crt").to_vec(),
+            include_bytes!("../../tests/cert_validator/fixtures/nist_pkits/certs/pathLenConstraint0CACert.crt").to_vec(),
+            PKITS_ROOT.to_vec(),
+        ]).unwrap();
+        assert!(!result.valid);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|error| error.contains("pathLenConstraint 0 was exceeded")),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn public_chain_keeps_revocation_flags_and_hard_soft_failure_modes() {
+        let chain = [PKITS_LEAF.to_vec(), PKITS_CA.to_vec(), PKITS_ROOT.to_vec()];
+        for (check_crl, check_ocsp) in [(true, false), (false, true)] {
+            for mode in ["hard_fail", "soft_fail"] {
+                let validator = pkits_validator(ChainValidatorConfig {
+                    check_crl,
+                    check_ocsp,
+                    revocation_mode: mode.to_string(),
+                    ..Default::default()
+                });
+                let result = validator.validate_chain_der(&chain).unwrap();
+                assert_eq!(result.valid, mode == "soft_fail", "{:?}", result.errors);
+                let messages = if mode == "soft_fail" {
+                    result.warnings
+                } else {
+                    result.errors
+                };
+                assert!(messages
+                    .iter()
+                    .any(|message| message.contains(if check_crl {
+                        "CRL checking requested"
+                    } else {
+                        "OCSP checking requested"
+                    })));
+            }
+        }
+    }
 
     #[test]
     fn explicit_clock_preserves_epoch_and_platform_precision() {
@@ -1433,6 +2046,7 @@ mod tests {
             .distinguished_name
             .push(DnType::CommonName, "Intermediate CA");
         int_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        int_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
 
         let int_key = remote_key();
         let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);

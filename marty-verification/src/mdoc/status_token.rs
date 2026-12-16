@@ -98,7 +98,14 @@ where
         let authority = Certificate::from_der(request.status_authority_certificate_der())
             .map_err(|_| "invalid authenticated status authority")?;
         let recording = RecordedCrls::new(fetcher);
-        authenticate(&parsed, &authority, &recording, initial).await?;
+        authenticate_with_policy(
+            &parsed,
+            &authority,
+            &recording,
+            initial,
+            request.certificate_policy(),
+        )
+        .await?;
         // A final pass may only replay the exact observed CRLs. It cannot do a
         // second network round trip and silently extend the observation window.
         recording.sealed.store(true, Ordering::SeqCst);
@@ -109,7 +116,14 @@ where
         request
             .revalidate_at(final_time)
             .map_err(|_| "mdoc status source expired")?;
-        authenticate(&parsed, &authority, &recording, final_time).await?;
+        authenticate_with_policy(
+            &parsed,
+            &authority,
+            &recording,
+            final_time,
+            request.certificate_policy(),
+        )
+        .await?;
         let mut until = parsed.valid_until(final_time)?.min(request.valid_until());
         for certificate in parsed.chain.iter() {
             until = until.min(certificate_expiry(&certificate.inner)?);
@@ -299,14 +313,90 @@ impl ParsedToken {
     }
 }
 
-async fn authenticate<R: RevocationFetcher>(
+async fn authenticate_with_policy<R: RevocationFetcher>(
     parsed: &ParsedToken,
     authority: &Certificate,
     fetcher: &R,
     now: OffsetDateTime,
+    policy: Option<&crate::certificate_policy::ResolvedCertificatePolicy>,
 ) -> Result<(), String> {
     parsed.valid_until(now)?;
     verify_signature(&parsed.cose, &parsed.chain)?;
+    if let Some(policy) = policy {
+        let algorithm = match &parsed.cose.protected.header.alg {
+            Some(RegisteredLabelWithPrivate::Assigned(iana::Algorithm::ES256)) => "ES256",
+            Some(RegisteredLabelWithPrivate::Assigned(iana::Algorithm::ES384)) => "ES384",
+            _ => return Err("Unsupported governed mdoc status algorithm".into()),
+        };
+        if !policy.allows_signature_algorithm(algorithm) {
+            return Err("mdoc status signature algorithm is not allowed by TrustProfile".into());
+        }
+        let chain = parsed
+            .chain
+            .iter()
+            .map(|certificate| {
+                certificate
+                    .inner
+                    .to_der()
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        policy.validate_status_chain_at(
+            &chain,
+            &authority.to_der().map_err(|error| error.to_string())?,
+            now,
+        )?;
+        let profile_errors =
+            StatusListSignerProfile.validate_end_entity(parsed.chain.end_entity_certificate());
+        if !profile_errors.is_empty() {
+            return Err(profile_errors.join("; "));
+        }
+        // The status profile requires CRLs for authenticated links. Keep that
+        // format rule while using the selected clock, skew, and authority;
+        // do not run a second validator with independent anchor defaults.
+        let mut certificates = parsed
+            .chain
+            .iter()
+            .map(|certificate| &certificate.inner)
+            .collect::<Vec<_>>();
+        if certificates.last().copied() != Some(authority) {
+            certificates.push(authority);
+        }
+        let now = u64::try_from(now.unix_timestamp())
+            .map_err(|_| "Status observation precedes Unix epoch")?;
+        for pair in certificates.windows(2) {
+            if pair[0] == authority {
+                break;
+            }
+            let urls = isomdl::definitions::x509::revocation::extract_crl_urls(pair[0])
+                .map_err(|error| error.to_string())?;
+            let subject = pair[0].to_der().map_err(|error| error.to_string())?;
+            let issuer = pair[1].to_der().map_err(|error| error.to_string())?;
+            let mut authenticated = false;
+            for url in urls {
+                let Ok(crl) = fetcher.fetch_crl(&url).await else {
+                    continue;
+                };
+                let encoded = crl.to_der().map_err(|error| error.to_string())?;
+                if let Ok(status) = marty_crypto::crl::validate_crl_for_certificate_at_with_skew(
+                    &encoded,
+                    &subject,
+                    &issuer,
+                    now,
+                    u64::from(policy.validation_policy().max_clock_skew_seconds),
+                ) {
+                    if status.revoked {
+                        return Err("Status signer certificate is revoked".into());
+                    }
+                    authenticated = true;
+                }
+            }
+            if !authenticated {
+                return Err("Status signer has no authenticated current CRL evidence".into());
+            }
+        }
+        return Ok(());
+    }
     let registry = TrustAnchorRegistry {
         anchors: vec![TrustAnchor {
             certificate: authority.clone(),

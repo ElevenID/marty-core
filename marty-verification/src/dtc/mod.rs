@@ -896,7 +896,33 @@ fn validate_bounded_text(
     Ok(text.to_string())
 }
 
-/// Verify a DTC using verifier-selected PKI trust material.
+/// Governed ICAO DTC verification is unavailable for the legacy JSON encoding.
+///
+/// Marty `ICAO_DTC` identifies ASN.1 DER DTCContentInfo. Applying a certificate
+/// policy to the older JSON record would not establish that format's claims.
+/// This entry point rejects explicitly until the canonical decoder is supported.
+pub fn verify_dtc_json_with_policy_at(
+    _input: &str,
+    _policy: &crate::certificate_policy::ResolvedCertificatePolicy,
+    _now: time::OffsetDateTime,
+) -> VerificationResult<String> {
+    Err(VerificationError::dtc_unsupported(
+        "Governed ICAO_DTC requires ASN.1 DER DTCContentInfo; the legacy JSON DTC reader cannot establish that format",
+    ))
+}
+
+/// Separately authenticated status cannot replace the missing canonical decoder.
+pub fn verify_dtc_json_with_policy_and_status_at(
+    input: &str,
+    _current_status: Option<&AuthenticatedDtcStatus>,
+    policy: &crate::certificate_policy::ResolvedCertificatePolicy,
+    now: time::OffsetDateTime,
+) -> VerificationResult<String> {
+    verify_dtc_json_with_policy_at(input, policy, now)
+}
+
+/// Verify the legacy JSON DTC format using verifier-selected PKI trust material.
+/// This compatibility API does not establish canonical ICAO ASN.1 conformance.
 ///
 /// `trust_anchors_pem` is policy input and MUST come from the verifier's
 /// governed CSCA store; it must never be copied from the presented credential.

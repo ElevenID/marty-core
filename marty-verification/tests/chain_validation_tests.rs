@@ -187,6 +187,7 @@ fn test_three_level_chain_validation() {
         .distinguished_name
         .push(DnType::CommonName, "Three-Level Intermediate CA");
     int_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    int_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
 
     let int_key = remote_key();
     let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);
