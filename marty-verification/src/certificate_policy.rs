@@ -1300,8 +1300,9 @@ mod tests {
         let extensions = certificate.tbs_certificate.extensions.as_mut().unwrap();
         extensions.push(extensions[0].clone());
         let duplicate = certificate.to_der().unwrap();
-        let pem = pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &duplicate)
-            .unwrap();
+        let pem =
+            pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &duplicate)
+                .unwrap();
         assert!(resolve(&profile(&pem, "PINNED_ISSUER"))
             .unwrap_err()
             .contains("duplicate extensions"));

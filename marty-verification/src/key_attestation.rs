@@ -487,12 +487,11 @@ mod private_jwk_tests {
         let leaf = include_bytes!(
             "../../tests/cert_validator/fixtures/nist_pkits/certs/ValidCertificatePathTest1EE.crt"
         );
-        let roots = vec![pem_rfc7468::encode_string(
-            "CERTIFICATE",
-            pem_rfc7468::LineEnding::LF,
-            root,
-        )
-        .unwrap()];
+        let roots =
+            vec![
+                pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, root)
+                    .unwrap(),
+            ];
         let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
         let mut chain = json!([STANDARD.encode(leaf), STANDARD.encode(ca)]);
         assert_eq!(

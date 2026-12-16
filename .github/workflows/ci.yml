@@ -1,4 +1,7 @@
-name: Certval integration qualification
+# Temporary validation branch only.
+# Behavior, lockfile and provider checks passed in run 49729453490.
+# This follow-up checks the three rustfmt corrections on the final code commit.
+name: Verify certval formatting follow-up
 
 on:
   workflow_dispatch:
@@ -8,344 +11,31 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: certval-qualification-${{ github.ref }}
-  cancel-in-progress: false
-
-env:
-  CORE_COMMIT: 2367855918de82bb24c5e68a9e35990e3658c39d
-  CERTVAL_COMMIT: ae732ca87f481374eb31e780e5fae80559273ca8
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: "1"
-  RUSTC_WRAPPER: ""
-  CARGO_INCREMENTAL: "0"
-  USE_ZK_MOCK: "1"
-
 jobs:
-  core-focused:
-    name: Core focused validation and lockfiles
+  final-formatting:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-        working-directory: source
-    env:
-      RUSTUP_TOOLCHAIN: 1.97.1
-      CARGO_NET_OFFLINE: "true"
+    timeout-minutes: 10
     steps:
-      # The separate validation branch's workflow checks out the actual target,
-      # preserving its original CI file for the existing policy guards.
-      - name: Check out the exact Core integration commit
-        id: checkout
+      - name: Check out the exact formatted Core candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.CORE_COMMIT }}
-          path: source
+          ref: "d1db7323fb35ee8289d219d550b1776246a5d7b9"
+          fetch-depth: 1
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - name: Install the same Rust formatter used in focused validation
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
+          toolchain: "1.97.1"
           components: rustfmt
-
-      - name: Verify source identity and record original hashes
-        id: identity
-        run: |
-          python - <<'PY'
-          import hashlib, json, os, re, subprocess, tomllib
-          from pathlib import Path
-          core, certval = os.environ["CORE_COMMIT"], os.environ["CERTVAL_COMMIT"]
-          for name, value in (("CORE_COMMIT", core), ("CERTVAL_COMMIT", certval)):
-              if re.fullmatch(r"[0-9a-f]{40}", value) is None:
-                  raise SystemExit(f"{name} must be an immutable commit SHA")
-          actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-          if actual != core:
-              raise SystemExit("The Core checkout does not match CORE_COMMIT")
-          dependency = tomllib.loads(Path("marty-x509-verification/Cargo.toml").read_text())["dependencies"]["certval"]
-          if dependency.get("git") != "https://github.com/carl-wallace/rust-pki" or dependency.get("rev") != certval:
-              raise SystemExit("Core's certval dependency does not match the reviewed upstream commit")
-          paths = [
-              "Cargo.lock", "examples/offline-chain-headless/Cargo.lock",
-              "examples/offline-chain-consumer/Cargo.lock",
-              "marty-x509-verification/Cargo.toml", ".github/scripts/private-forks.py",
-              ".github/workflows/ci.yml",
-          ]
-          baseline = {
-              "core_commit": actual, "certval_commit": certval,
-              "sha256": {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},
-          }
-          (Path(os.environ["RUNNER_TEMP"]) / "certval-baseline.json").write_text(json.dumps(baseline, indent=2, sort_keys=True) + "\n")
-          PY
-
-      - name: Check the original verification boundary
-        id: boundary
-        run: python scripts/check_verification_feature_boundary.py
-      - name: Test the existing verification boundary guard
-        id: boundary_tests
-        run: python -m unittest discover -s scripts -p test_check_verification_feature_boundary.py
-
-      - name: Authorize private dependency fetch without credentials
-        id: private_check
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        run: |
-          python .github/scripts/private-forks.py check
-          printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - name: Fetch only the consistent root lock with the existing helper
-        id: private_fetch
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch --manifest-path Cargo.toml
-      - name: Fetch the root lock anonymously when private mode is disabled
-        id: anonymous_fetch
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        env:
-          CARGO_NET_OFFLINE: "false"
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_NOSYSTEM: "1"
-          GIT_CONFIG_GLOBAL: /dev/null
-        run: cargo fetch --locked --manifest-path Cargo.toml
-
-      # Cargo itself writes necessary standalone lock changes. Existing compatible
-      # locked versions are retained. Some public registry versions differ from the root
-      # lock, so these steps may download them. Private sources were fetched above;
-      # no source credential exists in these steps. Builds remain offline.
-      - name: Validate the root lock offline without changing it
-        id: root_lock
-        run: |
-          cargo metadata --locked --offline --format-version 1 --manifest-path Cargo.toml > /dev/null
-          git diff --exit-code -- Cargo.lock
-      - name: Refresh and validate the headless example lock
-        id: headless_lock
-        env:
-          CARGO_NET_OFFLINE: "false"
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_NOSYSTEM: "1"
-          GIT_CONFIG_GLOBAL: /dev/null
-          GIT_ASKPASS: ""
-        run: |
-          cargo metadata --format-version 1 --manifest-path examples/offline-chain-headless/Cargo.toml > /dev/null
-          cargo metadata --locked --offline --format-version 1 --manifest-path examples/offline-chain-headless/Cargo.toml > /dev/null
-      - name: Refresh and validate the consumer example lock
-        id: consumer_lock
-        env:
-          CARGO_NET_OFFLINE: "false"
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_NOSYSTEM: "1"
-          GIT_CONFIG_GLOBAL: /dev/null
-          GIT_ASKPASS: ""
-        run: |
-          cargo metadata --format-version 1 --manifest-path examples/offline-chain-consumer/Cargo.toml > /dev/null
-          cargo metadata --locked --offline --format-version 1 --manifest-path examples/offline-chain-consumer/Cargo.toml > /dev/null
-
-      - name: Verify the provider-only production feature graph
-        id: feature_graph
-        run: |
-          features="$(cargo tree --locked --offline -p marty-x509-verification -e features,no-dev)"
-          if grep -Eq 'certval feature "(default|rustcrypto|remote|webpki|rsa|eddsa|pqc|sha1_sig)"|ecdsa feature "signing"|(p256|p384|p521) feature "ecdsa"' <<<"$features"; then
-            echo "::error::The X.509 graph enabled a prohibited crypto or trust feature"
-            exit 1
-          fi
-      - name: Test shared X.509 verification
-        id: x509_tests
-        run: cargo test --locked --offline -p marty-x509-verification
-      - name: Test the independent headless example
-        id: headless_tests
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/source/target/offline-chain-headless
-        run: cargo test --locked --offline --manifest-path examples/offline-chain-headless/Cargo.toml
-      - name: Test the independent consumer example
-        id: consumer_tests
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/source/target/offline-chain-consumer
-        run: cargo test --locked --offline --manifest-path examples/offline-chain-consumer/Cargo.toml
-      - name: Test Core certificate trust policy
-        id: policy_tests
-        run: cargo test --locked --offline -p marty-verification --lib certificate_policy
-      - name: Test the shared attestation and status certificate helper
-        id: attestation_tests
-        run: cargo test --locked --offline -p marty-verification --lib key_attestation
-      - name: Test existing key-attestation policy behavior
-        id: attestation_behavior
-        run: cargo test --locked --offline -p marty-verification --test key_attestation_behavior
-      - name: Compile external-signer chain tests without running them
-        id: chain_compile
-        # All 11 cases require disposable OpenBao Transit and scoped signers.
-        run: cargo test --locked --offline -p marty-verification --features test-fixtures --test chain_validation_tests --no-run
-
-      - name: Check formatting of the changed Rust files
-        id: formatting
-        run: |
-          rustfmt --edition 2021 --check marty-x509-verification/src/chain.rs marty-x509-verification/src/policy.rs marty-verification/src/certificate_policy.rs marty-verification/src/key_attestation.rs marty-verification/tests/chain_validation_tests.rs
-
-      - name: Record outcomes and collect only lockfiles
-        if: always()
-        working-directory: ${{ github.workspace }}
-        env:
-          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
-          IDENTITY_OUTCOME: ${{ steps.identity.outcome }}
-          BOUNDARY_OUTCOME: ${{ steps.boundary.outcome }}
-          BOUNDARY_TESTS_OUTCOME: ${{ steps.boundary_tests.outcome }}
-          PRIVATE_CHECK_OUTCOME: ${{ steps.private_check.outcome }}
-          PRIVATE_FETCH_OUTCOME: ${{ steps.private_fetch.outcome }}
-          ANONYMOUS_FETCH_OUTCOME: ${{ steps.anonymous_fetch.outcome }}
-          ROOT_LOCK_OUTCOME: ${{ steps.root_lock.outcome }}
-          HEADLESS_LOCK_OUTCOME: ${{ steps.headless_lock.outcome }}
-          CONSUMER_LOCK_OUTCOME: ${{ steps.consumer_lock.outcome }}
-          FEATURE_GRAPH_OUTCOME: ${{ steps.feature_graph.outcome }}
-          X509_TESTS_OUTCOME: ${{ steps.x509_tests.outcome }}
-          HEADLESS_TESTS_OUTCOME: ${{ steps.headless_tests.outcome }}
-          CONSUMER_TESTS_OUTCOME: ${{ steps.consumer_tests.outcome }}
-          POLICY_TESTS_OUTCOME: ${{ steps.policy_tests.outcome }}
-          CHAIN_COMPILE_OUTCOME: ${{ steps.chain_compile.outcome }}
-          ATTESTATION_TESTS_OUTCOME: ${{ steps.attestation_tests.outcome }}
-          ATTESTATION_BEHAVIOR_OUTCOME: ${{ steps.attestation_behavior.outcome }}
-          FORMATTING_OUTCOME: ${{ steps.formatting.outcome }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, shutil
-          from pathlib import Path
-          source = Path(os.environ["GITHUB_WORKSPACE"]) / "source"
-          temporary = Path(os.environ["RUNNER_TEMP"])
-          destination = temporary / "certval-lock-evidence"
-          destination.mkdir(parents=True, exist_ok=True)
-          baseline_path = temporary / "certval-baseline.json"
-          baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else {}
-          outcomes = {k.removesuffix("_OUTCOME").lower(): v for k, v in os.environ.items() if k.endswith("_OUTCOME")}
-          locks = [
-              ("Cargo.lock", "root_lock", "validated_locked_without_changes"),
-              ("examples/offline-chain-headless/Cargo.lock", "headless_lock", "cargo_metadata_then_locked_offline_validation"),
-              ("examples/offline-chain-consumer/Cargo.lock", "consumer_lock", "cargo_metadata_then_locked_offline_validation"),
-          ]
-          evidence = {}
-          for relative, step, operation in locks:
-              path = source / relative
-              record = {
-                  "present": path.is_file(), "operation": operation,
-                  "operation_outcome": outcomes.get(step, "unknown"),
-                  "original_sha256": baseline.get("sha256", {}).get(relative),
-              }
-              if path.is_file():
-                  record["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
-                  record["changed"] = record["sha256"] != record["original_sha256"]
-                  target = destination / relative
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  shutil.copyfile(path, target)
-              evidence[relative] = record
-          required = ["identity", "boundary", "boundary_tests", "root_lock", "headless_lock", "consumer_lock",
-                      "feature_graph", "x509_tests", "headless_tests", "consumer_tests", "policy_tests", "attestation_tests", "attestation_behavior", "chain_compile", "formatting"]
-          receipt = {
-              "schema": 1, "workflow_run": os.environ["GITHUB_RUN_ID"], "workflow_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "workflow_commit": os.environ["GITHUB_SHA"], "expected_core_commit": os.environ["CORE_COMMIT"],
-              "expected_certval_commit": os.environ["CERTVAL_COMMIT"], "rust_toolchain": "1.97.1",
-              "original_source": baseline, "step_outcomes": outcomes, "lockfiles": evidence,
-              "lock_generation_complete": all(outcomes.get(s) == "success" for s in ("root_lock", "headless_lock", "consumer_lock")),
-              "core_focused_checks_passed": all(outcomes.get(s) == "success" for s in required),
-              "chain_validation_tests": {"mode": "compile_only", "tests_executed": False,
-                  "reason": "All 11 cases require disposable OpenBao Transit and scoped signers"},
-              "scope": "Focused qualification only; does not replace integration branch CI gates",
-              "artifact_note": "A failed or skipped lock operation means that lockfile is diagnostic evidence, not a validated generated result.",
-          }
-          (destination / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-          PY
-
-      - name: Upload lockfiles and the outcome receipt
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: certval-core-lockfiles-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/certval-lock-evidence/Cargo.lock
-            ${{ runner.temp }}/certval-lock-evidence/examples/offline-chain-headless/Cargo.lock
-            ${{ runner.temp }}/certval-lock-evidence/examples/offline-chain-consumer/Cargo.lock
-            ${{ runner.temp }}/certval-lock-evidence/receipt.json
-          if-no-files-found: error
-          retention-days: 7
-
-  certval-provider:
-    name: Certval provider-only tests on MSRV
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    defaults:
-      run:
+      - name: Check formatting on the final Core candidate
         shell: bash
-        working-directory: certval-source
-    env:
-      RUSTUP_TOOLCHAIN: 1.89.0
-    steps:
-      - name: Fetch the exact public upstream commit without credentials
-        id: checkout
-        working-directory: ${{ github.workspace }}
-        env:
-          GIT_CONFIG_NOSYSTEM: "1"
-          GIT_CONFIG_GLOBAL: /dev/null
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_ASKPASS: ""
         run: |
-          [[ "$CERTVAL_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          git init certval-source
-          git -C certval-source remote add origin https://github.com/carl-wallace/rust-pki.git
-          git -C certval-source -c credential.helper= -c http.followRedirects=false fetch --depth 1 origin "$CERTVAL_COMMIT"
-          git -C certval-source checkout --detach FETCH_HEAD
-          test "$(git -C certval-source rev-parse HEAD)" = "$CERTVAL_COMMIT"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.89.0
-      - name: Check accepted upstream provider-only feature isolation
-        id: isolation
-        # Matches upstream test-external-crypto at fa3761ab88104e4316edaafba760a1d50de67d39.
-        run: |
-          features="$(cargo tree -p certval --no-default-features --features std,revocation --depth 0 --prefix none --format '{f}')"
-          if [[ ",${features}," == *",rustcrypto,"* ]]; then
-            echo "::error::Provider-only tests unexpectedly enable rustcrypto"
-            exit 1
-          fi
-          normal_dependencies="$(cargo tree -p certval --no-default-features --features std,revocation --edges normal --prefix none --format '{p}')"
-          while read -r dependency_name dependency_details; do
-            case "$dependency_name" in
-              p256|p384|p521|ecdsa|rsa|ed25519-dalek|ml-dsa|slh-dsa)
-                echo "::error::Unexpected bundled dependency: $dependency_name"
-                exit 1
-                ;;
-            esac
-          done <<< "$normal_dependencies"
-      - name: Run provider-only library and integration tests
-        id: tests
-        run: cargo test -p certval --no-default-features --features std,revocation --lib --tests
-      - name: Write the public upstream qualification receipt
-        if: always()
-        working-directory: ${{ github.workspace }}
-        env:
-          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
-          ISOLATION_OUTCOME: ${{ steps.isolation.outcome }}
-          TESTS_OUTCOME: ${{ steps.tests.outcome }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, subprocess
-          from pathlib import Path
-          source = Path(os.environ["GITHUB_WORKSPACE"]) / "certval-source"
-          actual = None
-          if os.environ["CHECKOUT_OUTCOME"] == "success":
-              actual = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
-          receipt = {
-              "schema": 1, "workflow_run": os.environ["GITHUB_RUN_ID"], "workflow_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "expected_certval_commit": os.environ["CERTVAL_COMMIT"], "actual_certval_commit": actual,
-              "rust_toolchain": "1.89.0", "features": ["std", "revocation"], "default_features": False,
-              "checkout_outcome": os.environ["CHECKOUT_OUTCOME"], "feature_isolation_outcome": os.environ["ISOLATION_OUTCOME"],
-              "tests_outcome": os.environ["TESTS_OUTCOME"],
-              "sha256": {p: hashlib.sha256((source / p).read_bytes()).hexdigest()
-                         for p in ("Cargo.lock", "certval/Cargo.toml") if (source / p).is_file()},
-          }
-          (Path(os.environ["RUNNER_TEMP"]) / "certval-provider-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-          PY
-      - name: Upload only the public upstream qualification receipt
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: certval-provider-receipt-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/certval-provider-receipt.json
-          if-no-files-found: error
-          retention-days: 7
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "d1db7323fb35ee8289d219d550b1776246a5d7b9"
+          rustfmt --edition 2021 --check \
+            marty-x509-verification/src/chain.rs \
+            marty-x509-verification/src/policy.rs \
+            marty-verification/src/certificate_policy.rs \
+            marty-verification/src/key_attestation.rs \
+            marty-verification/tests/chain_validation_tests.rs
+          git diff --exit-code
