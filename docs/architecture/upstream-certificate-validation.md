@@ -1,7 +1,7 @@
 # Upstream certificate validation
 
-Status: approved for implementation on the certificate-policy review branches;
-release and deployment qualification remain pending.
+Status: certificate-policy source implementation merged; release and deployment
+qualification remain pending.
 
 Recorded: 2026-12-15
 
@@ -55,11 +55,12 @@ The generic missing-intermediate-KeyUsage behavior shipped in v0.2.2 and earlier
 this is an intentional acceptance change, not a behavior-preserving dependency
 replacement.
 
-These review branches retain the current development version. Before publishing
-this work, release preparation must coordinate the workspace version, internal
-crate requirements, lockfiles, Python package metadata, changelog, and dependent
-consumer expectations. The existing release workflow does not automatically
-enforce this minimum version; this is an explicit review gate.
+The release-preparation candidate establishes workspace version 0.3.0 and
+updates internal crate requirements and local-package lockfile entries. Python
+wheel metadata derives from Cargo. The release-contract check rejects legacy
+patch versions; coordinated consumer updates, final changelog, wheel metadata
+and exact-candidate qualification remain required before publication.
+Track completion in [Core #496](https://github.com/ElevenID/marty-core/issues/496).
 
 Document the affected intermediate case in the release notes and migration
 examples. Do not change imported conformance fixtures or expectations to hide
