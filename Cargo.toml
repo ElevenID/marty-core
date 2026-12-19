@@ -135,6 +135,7 @@ pyo3 = { version = "0.29.0", features = ["abi3-py311"] }
 # individual consumers opt back into "default" where they previously used it.
 marty-crypto = { version = "0.3.0", path = "marty-crypto", default-features = false }
 marty-verification = { version = "0.3.0", path = "marty-verification", default-features = false }
+marty-x509-verification = { version = "0.3.0", path = "marty-x509-verification" }
 marty-secure-storage = { version = "0.3.0", path = "marty-secure-storage" }
 marty-biometrics = { version = "0.3.0", path = "marty-biometrics" }
 marty-status = { version = "0.3.0", path = "marty-status" }
