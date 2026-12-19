@@ -22,8 +22,8 @@ dependencies:
     decision: retain
     advisories: []
     tracking-issue: https://github.com/ElevenID/marty-core/issues/361
-    review-after: 2026-12-18
-    rationale: "Reviewed 2026-12-11 against the exact lock and current crates.io metadata. Core still selects CMS 0.2.3, x509-cert 0.2.5 and RSA 0.9.10. RSA 0.10.0 and x509-cert 0.3.1 are stable. CMS 0.3.0-rc.2 uses the newer certificate and DER families and can select RSA 0.10. Issue 361 tracks the coordinated JOSE, passport, mdoc, Python and wheel qualification with the public-verification-only RSA boundary."
+    review-after: 2026-12-25
+    rationale: "Reviewed 2026-12-18 against the exact candidate Cargo.lock and published https://docs.rs/crate/cms/0.3.0-rc.2, https://docs.rs/crate/x509-cert/0.3.1 and https://docs.rs/crate/rsa/0.10.0. Both CMS 0.2.3 and 0.3.0-rc.2 are now selected; 0.2.3 remains through marty-emrtd-issuance and marty-verification and selects RSA 0.9.10, DER 0.7.10 and x509-cert 0.2.5. The newer CMS release supports the DER 0.8, signature 3, x509-cert 0.3 and optional RSA 0.10 families. Retain the current graph pending issue 361's coordinated JOSE, passport, mdoc, Python and wheel compatibility tests; this review does not qualify the migration."
   - package: affinidi-messaging-didcomm
     ecosystem: rust
     owner: ElevenID
@@ -46,8 +46,8 @@ dependencies:
     decision: replace
     advisories: [GHSA-7gcf-g7xr-8hxj, RUSTSEC-2022-0040, RUSTSEC-2021-0127]
     tracking-issue: https://github.com/ElevenID/marty-core/issues/26
-    review-after: 2026-12-18
-    rationale: "Reviewed 2026-12-11 against the exact lock and published SSI JWT 0.6.0 and data-integrity suites 0.4.0. The locked SSI revision 8d6a78dbda3bba8b522b26b2afa471e697a87298 has no serde_with dependency in its JWT manifest. The resolved graph selects serde_with 3.22.0 and no owning_ref. The registry JWT still requires serde_with 2 and the suites still require serde_cbor 0.11.2. Continue upstream and parser compatibility qualification under the linked issue."
+    review-after: 2026-12-25
+    rationale: "Reviewed 2026-12-18 against the exact candidate lock, https://docs.rs/crate/ssi-jwt/latest and https://github.com/advisories/ghsa-7gcf-g7xr-8hxj. SSI JWT 0.6.0 from ElevenID revision 8d6a78dbda3bba8b522b26b2afa471e697a87298 has no serde_with lock edge; only serde_with 3.22.0 (above the 3.21.0 advisory fix) is resolved and owning_ref is absent. The latest published registry JWT still requires serde_with 2.3.2, and SSI suites 0.4.0 still select serde_cbor 0.11.2. Keep the exact fork and the existing issue 26 acceptance criteria until upstream/parser qualification; no advisory or dependency changes."
   - package: serde_cbor
     ecosystem: rust
     owner: SpruceID SSI
@@ -58,8 +58,8 @@ dependencies:
     decision: replace
     advisories: [RUSTSEC-2021-0127]
     tracking-issue: https://github.com/ElevenID/marty-core/issues/26
-    review-after: 2026-12-18
-    rationale: "Reviewed 2026-12-11 against the exact lock and RustSec. Version 0.11.2 remains the latest stable release and RUSTSEC-2021-0127 lists no patched version. SSI data-integrity suites 0.4.0 is the only direct parent in the lock. Issue 26 tracks Ciborium qualification with the existing ECDSA-SD-2023 and BBS-2023 proof and malformed-input vectors."
+    review-after: 2026-12-25
+    rationale: "Reviewed 2026-12-18 against the exact candidate lock, https://docs.rs/crate/serde_cbor/latest and https://rustsec.org/advisories/RUSTSEC-2021-0127.html. 0.11.2 remains the latest release and the maintenance advisory has no patched version. SSI data-integrity suites 0.4.0 is the sole direct lock parent. Issue 26 still requires Ciborium migration and ECDSA-SD-2023/BBS-2023 proof and malformed-input vectors before replacing the parser; retain the existing tracked exception only."
   - package: linked-data
     ecosystem: rust
     owner: ElevenID
@@ -70,8 +70,8 @@ dependencies:
     decision: fork
     advisories: [RUSTSEC-2023-0126, RUSTSEC-2026-0255]
     tracking-issue: https://github.com/ElevenID/marty-core/issues/26
-    review-after: 2026-12-18
-    rationale: "Reviewed 2026-12-11 against the exact lock and published linked-data 0.2.0. Core still resolves 0.1.2 from ElevenID revision 6f86efc1579033e14ff2ad7d115ca0857e16a67f for SSI and JSON-LD. The locked graph contains no im, sized-chunks or owning_ref. Issue 26 tracks the coordinated rdf-syntax and xsd-types migration and regression qualification."
+    review-after: 2026-12-25
+    rationale: "Reviewed 2026-12-18 against the exact candidate lock, https://docs.rs/crate/linked-data/latest, https://rustsec.org/advisories/RUSTSEC-2023-0126.html and https://rustsec.org/advisories/RUSTSEC-2026-0255.html. Locked 0.1.2 comes from ElevenID revision 6f86efc1579033e14ff2ad7d115ca0857e16a67f; no im, sized-chunks or owning_ref packages are resolved. Published 0.2.0 uses rdf-syntax 2 and xsd-types 0.12, while SSI suites still require linked-data 0.1. Issue 26 tracks coordinated migration and regression qualification; retain the existing fork."
   - package: sd-jwt-rs
     ecosystem: rust
     owner: ElevenID
@@ -130,8 +130,8 @@ dependencies:
     decision: retain
     advisories: [RUSTSEC-2023-0071]
     tracking-issue: https://github.com/ElevenID/marty-core/issues/26
-    review-after: 2026-12-18
-    rationale: "Reviewed 2026-12-11 against the exact lock, crates.io RSA and CMS releases, and RUSTSEC-2023-0071. RSA 0.10.0 is stable and patched. This graph still selects RSA 0.9.10 through Core's public-verification adapters. CMS 0.3.0-rc.2 supports RSA 0.10 with newer certificate and DER types. Core issue 361 tracks coordinated compatibility testing and preserves the public-verification-only RSA boundary. Core also selects it through CMS 0.2.3."
+    review-after: 2026-12-25
+    rationale: "Reviewed 2026-12-18 against the exact candidate lock, public-key adapter source (marty-crypto/src/rsa.rs, marty-x509-verification/src/policy.rs, marty-verification/src/emrtd_data/dg15.rs), https://rustsec.org/advisories/RUSTSEC-2023-0071.html and https://docs.rs/rsa/latest/rsa/. RustSec patches the timing advisory at 0.10.0; the candidate still selects affected 0.9.10 through CMS 0.2.3 and three Core consumer crates. Reviewed adapter entry points use public key parsing and verification; existing public-only feature checks and required protected tests must remain enforced. Retain the existing public-verification-only boundary and track coordinated CMS/certificate migration in issue 361; this is not an advisory clearance or runtime qualification."
   - package: rusqlite and bundled SQLCipher
     ecosystem: rust
     owner: ElevenID
@@ -154,5 +154,5 @@ dependencies:
     decision: replace
     advisories: [RUSTSEC-2026-0543]
     tracking-issue: https://github.com/ElevenID/marty-core/issues/26
-    review-after: 2026-12-18
-    rationale: "Reviewed 2026-12-11 against the exact Core lock and crates.io. Chrono 0.4.46 has been published, while Core still selects 0.4.45 through direct and transitive dependencies. RUSTSEC-2026-0543 remains an unmaintained notice. Issue 26 tracks replacement with verified timestamp, precision, timezone, expiry and serialization compatibility across Core and SSI."
+    review-after: 2026-12-25
+    rationale: "Reviewed 2026-12-18 against the exact candidate lock, https://rustsec.org/advisories/RUSTSEC-2026-0543.html and https://crates.io/crates/chrono/range/%5E0.4. Chrono 0.4.46 is published but the maintenance advisory affects all versions and has no patch. The candidate resolves 0.4.45 through direct Core code, SSI, serde_with and other transitive paths. Retain the current tracked exception while issue 26 qualifies replacement with jiff or time, including timestamp, precision, timezone, expiry and serialization behavior; updating only the patch version does not resolve the advisory."
