@@ -46,11 +46,6 @@ jobs:
           python scripts/check_release_contract.py
           python scripts/check_verification_feature_boundary.py
           python -m unittest discover -s scripts -p "test_*.py"
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
       - name: Authorize private fork access
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -114,11 +109,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: '3.12'
+          python-version: "3.12"
       - name: Authorize private fork access
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -126,9 +119,6 @@ jobs:
         run: |
           python .github/scripts/private-forks.py check
           printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
@@ -250,11 +240,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Set up private fork access helper
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: '3.12'
+          python-version: "3.12"
       - name: Authorize private fork access
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -262,9 +250,6 @@ jobs:
         run: |
           python .github/scripts/private-forks.py check
           printf '%s\n' 'RUSTC_WRAPPER=' 'SCCACHE_GHA_ENABLED=false' >> "$GITHUB_ENV"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
@@ -341,7 +326,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - name: Set up private fork access helper
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
@@ -375,7 +360,19 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/ci_affected_packages.py --base "$BASE_SHA" --head "$HEAD_SHA"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Diff the exact checked-out synthetic merge, not an unrelated branch head.
+          # If the shallow checkout cannot prove both parents, retain all tests.
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             [[ "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]] &&
+             [[ "$(git rev-parse --verify HEAD^1)" == "$BASE_SHA" ]] &&
+             [[ "$(git rev-parse --verify HEAD^2)" == "$HEAD_SHA" ]]; then
+            python scripts/ci_affected_packages.py --base "$BASE_SHA" --head "$GITHUB_SHA"
+          else
+            printf '%s\n' 'all=true' 'packages=' 'has_packages=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Test the workspace after root dependency changes
         if: matrix.check == 'workspace' && steps.affected.outputs.all == 'true'
         run: |
@@ -1229,32 +1226,53 @@ jobs:
             done
           fi
       - name: Summarize CI performance
+        # Telemetry must not fail a green required-lane gate during a GitHub API outage.
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
             const {owner, repo} = context.repo;
-            const {data: run} = await github.rest.actions.getWorkflowRun({
-              owner, repo, run_id: context.runId,
-            });
-            const {data} = await github.rest.actions.listJobsForWorkflowRun({
-              owner, repo, run_id: context.runId, filter: 'latest', per_page: 100,
-            });
-            const created = new Date(run.created_at);
-            const rows = data.jobs
-              .filter(job => job.started_at && job.completed_at)
-              .map(job => ({
+            const retryTransient = async (operation, request) => {
+              for (let attempt = 1; attempt <= 3; attempt++) {
+                try {
+                  return await request();
+                } catch (error) {
+                  if (![502, 503, 504].includes(error.status) || attempt === 3) throw error;
+                  core.warning(`${operation} returned HTTP ${error.status}; retrying (${attempt}/3).`);
+                  await new Promise(resolve => setTimeout(resolve, 2000 * attempt));
+                }
+              }
+            };
+            const {data: run} = await retryTransient('getWorkflowRun', () =>
+              github.rest.actions.getWorkflowRun({owner, repo, run_id: context.runId}));
+            const {data} = await retryTransient('listJobsForWorkflowRun', () =>
+              github.rest.actions.listJobsForWorkflowRun({
+                owner, repo, run_id: context.runId, filter: 'latest', per_page: 100,
+              }));
+            const runCreated = Date.parse(run.created_at);
+            const seconds = (ms) => Math.round(ms / 1000);
+            const rows = [];
+            for (const job of data.jobs) {
+              // An unassigned job can have placeholder timestamps.
+              if (!job.runner_name || job.status !== 'completed') continue;
+              const created = Date.parse(job.created_at);
+              const started = Date.parse(job.started_at);
+              const completed = Date.parse(job.completed_at);
+              if (!(runCreated <= created && created <= started && started <= completed)) continue;
+              rows.push({
                 name: job.name,
-                queue: Math.max(0, Math.round((new Date(job.started_at) - created) / 1000)),
-                run: Math.max(0, Math.round((new Date(job.completed_at) - new Date(job.started_at)) / 1000)),
-              }))
-              .sort((a, b) => b.run - a.run);
+                beforeJob: seconds(created - runCreated),
+                queue: seconds(started - created),
+                run: seconds(completed - started),
+              });
+            }
+            rows.sort((a, b) => b.run - a.run);
             const maxQueue = Math.max(0, ...rows.map(row => row.queue));
-            core.summary
-              .addHeading('CI performance')
-              .addTable([
-                [{data: 'Longest jobs', header: true}, {data: 'Queue', header: true}, {data: 'Runtime', header: true}],
-                ...rows.slice(0, 10).map(row => [row.name, `${row.queue}s`, `${row.run}s`]),
-              ])
-              .addRaw(`Longest observed queue delay: ${maxQueue}s.`);
+            const runnerSeconds = rows.reduce((sum, row) => sum + row.run, 0);
+            core.summary.addHeading('CI performance').addTable([
+              [{data: 'Longest jobs', header: true}, {data: 'Run to job creation', header: true},
+                {data: 'Runner wait', header: true}, {data: 'Runtime', header: true}],
+              ...rows.slice(0, 10).map(row => [row.name, `${row.beforeJob}s`, `${row.queue}s`, `${row.run}s`]),
+            ]).addRaw(`Longest observed runner wait: ${maxQueue}s. Completed job runner time: ${runnerSeconds}s.`);
             if (maxQueue > 300) core.warning(`Runner queue delay reached ${maxQueue}s.`);
             await core.summary.write();
