@@ -5,6 +5,7 @@ import ast
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -202,7 +203,7 @@ class PrivateForkAccessTests(unittest.TestCase):
                 observed.append((command, dict(env)))
 
             args = argparse.Namespace(command="fetch", container=False, token_file=None,
-                                      manifest_path=[str(manifest)], package=None)
+                                      manifest_path=[str(manifest)], package=None, target=None)
             with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", side_effect=run):
                 private_forks.fetch(args)
                 self.assertNotIn("PRIVATE_FORKS_READ_TOKEN", os.environ)
@@ -218,6 +219,65 @@ class PrivateForkAccessTests(unittest.TestCase):
                                  if key.startswith("GIT_CONFIG_")))
             self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["Cargo.toml", "event.json"])
 
+    def test_opt_in_target_scope_keeps_fetch_locked_and_token_local(self):
+        env, event = self.context()
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            event_path.write_text(json.dumps(event))
+            manifest = Path(directory) / "Cargo.toml"
+            manifest.write_text("[workspace]\n")
+            env.update(GITHUB_EVENT_PATH=str(event_path), PRIVATE_FORKS_READ_TOKEN="test-reader-value")
+            args = argparse.Namespace(command="fetch", container=False, token_file=None,
+                                      manifest_path=[str(manifest)], package=None,
+                                      target=["host-tuple", "x86_64-unknown-linux-musl"])
+            observed = []
+
+            def run(command, *, env, check):
+                observed.append((command, dict(env), check))
+
+            with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", side_effect=run):
+                private_forks.fetch(args)
+                self.assertNotIn("PRIVATE_FORKS_READ_TOKEN", os.environ)
+            self.assertEqual(len(observed), 1)
+            command, child, checked = observed[0]
+            self.assertEqual(command, [
+                "cargo", "fetch", "--locked", "--manifest-path", str(manifest),
+                "--target", "host-tuple", "--target", "x86_64-unknown-linux-musl",
+            ])
+            self.assertTrue(checked)
+            self.assertEqual(child["PRIVATE_FORKS_READ_TOKEN"], "test-reader-value")
+
+    def test_target_scope_rejects_custom_targets_and_update_before_fetch(self):
+        env, event = self.context()
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            event_path.write_text(json.dumps(event))
+            env.update(GITHUB_EVENT_PATH=str(event_path), PRIVATE_FORKS_READ_TOKEN="test-reader-value")
+            for command, targets in (
+                    ("fetch", ["../../custom-target.json"]),
+                    ("fetch", ["--config"]),
+                    ("fetch", ["host-tuple", "host-tuple"]),
+                    ("update-core", ["host-tuple"])):
+                args = argparse.Namespace(command=command, container=False, token_file=None,
+                                          manifest_path=None, package=None, target=targets)
+                with self.subTest(command=command, targets=targets), patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run") as run:
+                    with self.assertRaises(ValueError):
+                        private_forks.fetch(args)
+                    run.assert_not_called()
+
+    def test_only_reviewed_host_jobs_use_target_scoped_fetch(self):
+        workflow = (HELPER.parents[1] / "workflows/ci.yml").read_text()
+        sections = re.split(r"(?m)^  ([a-z][a-z0-9-]+):\s*\n", workflow)
+        scoped = {}
+        for name, body in zip(sections[1::2], sections[2::2]):
+            for line in body.splitlines():
+                if "private-forks.py fetch --target" in line:
+                    scoped[name] = line.strip()
+        self.assertEqual(scoped, {
+            name: "run: python .github/scripts/private-forks.py fetch --target host-tuple"
+            for name in ("kms-role-graphs", "affected-tests", "platform-tests")
+        })
+
     def test_missing_reader_fails_before_cargo(self):
         env, event = self.context()
         with tempfile.TemporaryDirectory() as directory:
@@ -225,7 +285,7 @@ class PrivateForkAccessTests(unittest.TestCase):
             event_path.write_text(json.dumps(event))
             env["GITHUB_EVENT_PATH"] = str(event_path)
             args = argparse.Namespace(command="fetch", container=False, token_file=None,
-                                      manifest_path=None, package=None)
+                                      manifest_path=None, package=None, target=None)
             with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run") as run:
                 with self.assertRaisesRegex(ValueError, "Configure PRIVATE_FORKS_READ_TOKEN"):
                     private_forks.fetch(args)
