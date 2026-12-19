@@ -14,6 +14,16 @@ import check_release_contract
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class CertificateReleaseBoundaryTests(unittest.TestCase):
+    def test_new_certificate_contract_cannot_publish_as_legacy_patch(self) -> None:
+        for version in ("0.2.2", "0.2.99", "0.3.0-rc.1", None):
+            with self.subTest(version=version):
+                self.assertTrue(check_release_contract.check_certificate_release_boundary(version))
+        for version in ("0.3.0", "0.3.1", "0.4.0", "1.0.0"):
+            with self.subTest(version=version):
+                self.assertEqual(check_release_contract.check_certificate_release_boundary(version), [])
+
+
 class CapabilityLifecycleTests(unittest.TestCase):
     def load_policy(self) -> dict[str, object]:
         return json.loads(

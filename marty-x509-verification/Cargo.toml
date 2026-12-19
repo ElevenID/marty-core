@@ -20,7 +20,7 @@ serde.workspace = true
 rsa.workspace = true
 spki.workspace = true
 x509-cert.workspace = true
-marty-crypto = { version = "0.2.0", path = "../marty-crypto", default-features = false, features = ["crl", "ocsp"] }
+marty-crypto = { workspace = true, default-features = false, features = ["crl", "ocsp"] }
 
 [dev-dependencies]
 serde_json.workspace = true

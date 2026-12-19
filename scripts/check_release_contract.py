@@ -66,6 +66,15 @@ def cargo_version_source(package_dir: Path) -> str | None:
     return None
 
 
+def check_certificate_release_boundary(version: object) -> list[str]:
+    """Reject a legacy patch release containing the stricter certificate policy."""
+    if not isinstance(version, str) or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
+        return ["Cargo workspace version must identify a stable semantic version"]
+    if tuple(map(int, version.split("."))) < (0, 3, 0):
+        return ["Governed certificate policy requires Core 0.3.0 or later"]
+    return []
+
+
 def check_python_versions() -> list[str]:
     errors: list[str] = []
     for package_name in PYTHON_EXTENSIONS:
@@ -1213,7 +1222,9 @@ def check_canonical_digest_publish_order(release_text: str | None = None) -> lis
 
 
 def main() -> int:
+    workspace_version = load_toml(ROOT / "Cargo.toml")["workspace"]["package"]["version"]
     errors = [
+        *check_certificate_release_boundary(workspace_version),
         *check_python_versions(),
         *check_release_asset_policy(),
         *check_native_build_cache_scope(),
