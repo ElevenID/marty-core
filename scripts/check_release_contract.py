@@ -423,7 +423,7 @@ WASM_SECURITY_TEST_STEPS = {
           cargo test --locked -p marty-crypto --target wasm32-unknown-unknown --no-default-features --features kdf,symmetric --test wasm_key_derivation -- --nocapture""",
     ),
 }
-CI_GATE_SHA256 = "044d9ad522b311d5b5634b54a03d3baa651e1802f681cec707c3eeb43cdbdce2"
+CI_GATE_SHA256 = "50e5be8e33da30db39edfe8fab57059d2d566a27b214cf2aab484a17edcddee8"
 PRIVATE_DEPENDABOT_NATIVE_SKIP = """    if: >-
       vars.PRIVATE_FORKS_ENABLED != 'true' ||
       github.event_name != 'pull_request' ||

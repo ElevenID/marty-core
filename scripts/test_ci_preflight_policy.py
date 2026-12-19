@@ -236,5 +236,25 @@ class PreflightPolicyTests(unittest.TestCase):
                     self.assertNotEqual(run(successes | {name: result}).returncode, 0)
 
 
+    def test_affected_scope_requires_exact_synthetic_merge_or_full_fallback(self) -> None:
+        self.assertIn("fetch-depth: 2", self.affected)
+        scope = self.affected.split(
+            "      - name: Select affected packages and reverse dependencies\n", 1
+        )[1].split("      - name: Test the workspace", 1)[0]
+        self.assertIn('[[ "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]]', scope)
+        self.assertIn('[[ "$(git rev-parse --verify HEAD^1)" == "$BASE_SHA" ]]', scope)
+        self.assertIn('[[ "$(git rev-parse --verify HEAD^2)" == "$HEAD_SHA" ]]', scope)
+        self.assertIn('--base "$BASE_SHA" --head "$GITHUB_SHA"', scope)
+        self.assertIn("'all=true' 'packages=' 'has_packages=false'", scope)
+
+    def test_performance_summary_not_a_required_quality_assertion(self) -> None:
+        summary = self.gate.split("      - name: Summarize CI performance\n", 1)[1]
+        self.assertIn("continue-on-error: true", summary)
+        self.assertIn("Date.parse(job.created_at)", summary)
+        self.assertIn("queue: seconds(started - created)", summary)
+        self.assertIn("beforeJob: seconds(created - runCreated)", summary)
+        self.assertIn("Completed job runner time:", summary)
+
+
 if __name__ == "__main__":
     unittest.main()
