@@ -325,16 +325,7 @@ impl TenantDiscoveryPlan {
             self.organization_id,
             self.variant.path_suffix()
         );
-        Ok(CredentialIssuerMetadata {
-            credential_issuer: issuer.clone(),
-            authorization_servers: vec![issuer],
-            display: vec![DisplayEntry::english(&self.documents.issuer_display_name)],
-            credential_endpoint: format!("{base}/v1/issuance/credential"),
-            nonce_endpoint: format!("{base}/v1/issuance/nonce"),
-            deferred_credential_endpoint: format!("{base}/v1/issuance/deferred-credential"),
-            notification_endpoint: format!("{base}/v1/issuance/notification"),
-            credential_configurations_supported: configurations,
-        })
+        Ok(self.documents.issuer_metadata(issuer, configurations))
     }
 
     fn proof_types(
@@ -369,66 +360,59 @@ impl TenantDiscoveryPlan {
             let formats = SupportedFormats::new(&template.supported_formats);
             let credential_type = &template.credential_type;
             let metadata = credential_metadata(credential_type, &template.metadata);
+            let profile = |format, metadata| -> Result<_, TenantDiscoveryError> {
+                Ok(credential_configuration(
+                    format,
+                    credential_type,
+                    self.proof_types(Some(template), format, resolved)?,
+                    Some(metadata),
+                ))
+            };
             if formats.jwt_vc {
-                configurations.insert(
-                    credential_type.clone(),
-                    tenant_configuration(
-                        "jwt_vc_json",
-                        credential_type,
-                        self.proof_types(Some(template), "jwt_vc_json", resolved)?,
-                        Some(CredentialDefinition {
-                            context: None,
-                            types: vec!["VerifiableCredential".to_owned(), credential_type.clone()],
-                        }),
-                        Some(metadata.clone()),
-                    ),
-                );
+                let mut jwt = profile("jwt_vc_json", metadata.clone())?;
+                jwt.credential_definition = Some(CredentialDefinition {
+                    context: None,
+                    types: vec!["VerifiableCredential".to_owned(), credential_type.clone()],
+                });
+                configurations.insert(credential_type.clone(), jwt);
             }
             if formats.mdoc || credential_type.starts_with("org.iso.18013") {
-                let mut configuration = tenant_configuration(
-                    "mso_mdoc",
-                    credential_type,
-                    self.proof_types(Some(template), "mso_mdoc", resolved)?,
-                    None,
-                    Some(metadata.clone()),
-                );
-                configuration.doctype = Some(credential_type.clone());
-                configuration.credential_signing_alg_values_supported = mdoc_algorithms();
-                configurations.insert(format!("{credential_type}#mdoc"), configuration);
+                let mut mdoc = profile("mso_mdoc", metadata.clone())?;
+                // OID4VCI Appendix C requires a namespace and element, unlike
+                // the JSON claim paths shared by the other template formats.
+                if let (Some(namespace), Some(claims)) = (
+                    mdoc_namespace(credential_type),
+                    mdoc.credential_metadata
+                        .as_mut()
+                        .and_then(|m| m.claims.as_mut()),
+                ) {
+                    for claim in claims {
+                        claim.path.insert(0, namespace.to_owned());
+                    }
+                }
+                mdoc.doctype = Some(credential_type.clone());
+                configurations.insert(format!("{credential_type}#mdoc"), mdoc);
             }
             if formats.data_integrity {
                 let mut types = vec!["VerifiableCredential".to_owned()];
                 if credential_type != "VerifiableCredential" {
                     types.push(credential_type.clone());
                 }
-                let mut configuration = tenant_configuration(
-                    "ldp_vc",
-                    credential_type,
-                    self.proof_types(Some(template), "ldp_vc", resolved)?,
-                    Some(CredentialDefinition {
-                        context: Some(vec![VCDM_V2_CONTEXT.to_owned()]),
-                        types,
-                    }),
-                    Some(metadata.clone()),
-                );
-                configuration.credential_signing_alg_values_supported =
-                    vec!["eddsa-rdfc-2022".into()];
-                configurations.insert(format!("{credential_type}#ldp-vc"), configuration);
+                let mut ldp = profile("ldp_vc", metadata.clone())?;
+                ldp.credential_definition = Some(CredentialDefinition {
+                    context: Some(vec![VCDM_V2_CONTEXT.to_owned()]),
+                    types,
+                });
+                configurations.insert(format!("{credential_type}#ldp-vc"), ldp);
             }
             if formats.sd_jwt && !credential_type.starts_with("org.iso.18013") {
-                let mut configuration = tenant_configuration(
-                    "dc+sd-jwt",
-                    credential_type,
-                    self.proof_types(Some(template), "dc+sd-jwt", resolved)?,
-                    None,
-                    Some(metadata),
-                );
-                configuration.vct = Some(resolve_vct(
+                let mut sd_jwt = profile("dc+sd-jwt", metadata)?;
+                sd_jwt.vct = Some(resolve_vct(
                     &template.metadata.vct,
                     credential_type,
                     &self.documents.issuer_base_url,
                 ));
-                configurations.insert(format!("{credential_type}#sd-jwt"), configuration);
+                configurations.insert(format!("{credential_type}#sd-jwt"), sd_jwt);
             }
         }
         Ok(configurations)
@@ -444,11 +428,10 @@ impl TenantDiscoveryPlan {
             .iter()
             .filter(|template| !template.credential_type.starts_with("org.iso.18013"))
             .map(|template| {
-                let mut configuration = tenant_configuration(
+                let mut configuration = credential_configuration(
                     "dc+sd-jwt",
                     &template.credential_type,
                     proof_types.clone(),
-                    None,
                     None,
                 );
                 configuration.vct = Some(resolve_vct(
@@ -479,15 +462,13 @@ impl TenantDiscoveryPlan {
             .templates
             .iter()
             .map(|template| {
-                let mut configuration = tenant_configuration(
+                let mut configuration = credential_configuration(
                     "mso_mdoc",
                     &template.credential_type,
                     proof_types.clone(),
                     None,
-                    None,
                 );
                 configuration.doctype = Some(template.credential_type.clone());
-                configuration.credential_signing_alg_values_supported = mdoc_algorithms();
                 configuration.display = Some(credential_display_entries(
                     &template.credential_type,
                     &template.metadata,
@@ -616,87 +597,50 @@ impl StaticDiscoveryDocuments {
     #[must_use]
     pub fn root_issuer_metadata(&self) -> CredentialIssuerMetadata {
         let base = &self.issuer_base_url;
-        let proof_types = default_proof_types();
-        let binding_methods = default_binding_methods();
-        let jose_algorithms = default_jose_algorithms();
-        let mut configurations = BTreeMap::new();
-
-        configurations.insert(
-            "default".to_owned(),
-            CredentialConfiguration {
-                format: "jwt_vc_json".to_owned(),
-                scope: "default".to_owned(),
-                vct: None,
-                doctype: None,
-                cryptographic_binding_methods_supported: binding_methods.clone(),
-                credential_signing_alg_values_supported: jose_algorithms.clone(),
-                proof_types_supported: proof_types.clone(),
-                credential_definition: Some(CredentialDefinition {
-                    context: None,
-                    types: vec!["VerifiableCredential".to_owned()],
+        let profile = |format, name| {
+            credential_configuration(
+                format,
+                "default",
+                default_proof_types(),
+                Some(CredentialMetadata {
+                    display: vec![DisplayEntry::english(name)],
+                    claims: None,
                 }),
-                credential_metadata: Some(display_metadata("Verifiable Credential")),
-                claims: None,
-                display: None,
-            },
-        );
-        configurations.insert(
-            "default#credential-manager".to_owned(),
-            CredentialConfiguration {
-                format: "dc+sd-jwt".to_owned(),
-                scope: "default".to_owned(),
-                vct: Some(format!("{base}/credentials/default")),
-                doctype: None,
-                cryptographic_binding_methods_supported: binding_methods.clone(),
-                credential_signing_alg_values_supported: jose_algorithms,
-                proof_types_supported: proof_types.clone(),
-                credential_definition: None,
-                credential_metadata: Some(display_metadata("Verifiable Credential (SD-JWT)")),
-                claims: None,
-                display: None,
-            },
-        );
-        configurations.insert(
-            "default#ldp-vc".to_owned(),
-            CredentialConfiguration {
-                format: "ldp_vc".to_owned(),
-                scope: "default".to_owned(),
-                vct: None,
-                doctype: None,
-                cryptographic_binding_methods_supported: binding_methods.clone(),
-                credential_signing_alg_values_supported: vec!["eddsa-rdfc-2022".into()],
-                proof_types_supported: proof_types.clone(),
-                credential_definition: Some(CredentialDefinition {
-                    context: Some(vec![VCDM_V2_CONTEXT.to_owned()]),
-                    types: vec!["VerifiableCredential".to_owned()],
-                }),
-                credential_metadata: Some(display_metadata(
-                    "Verifiable Credential (Data Integrity)",
-                )),
-                claims: None,
-                display: None,
-            },
-        );
-        configurations.insert(
-            "default#mdoc".to_owned(),
-            CredentialConfiguration {
-                format: "mso_mdoc".to_owned(),
-                scope: "default".to_owned(),
-                vct: None,
-                doctype: Some("org.iso.18013.5.1.mDL".to_owned()),
-                cryptographic_binding_methods_supported: binding_methods,
-                credential_signing_alg_values_supported: vec![(-7).into(), (-8).into()],
-                proof_types_supported: mso_mdoc_proof_types(proof_types),
-                credential_definition: None,
-                credential_metadata: Some(display_metadata("Mobile Document (mDL)")),
-                claims: None,
-                display: None,
-            },
-        );
+            )
+        };
+        let mut jwt = profile("jwt_vc_json", "Verifiable Credential");
+        jwt.credential_definition = Some(CredentialDefinition {
+            context: None,
+            types: vec!["VerifiableCredential".to_owned()],
+        });
+        let mut sd_jwt = profile("dc+sd-jwt", "Verifiable Credential (SD-JWT)");
+        sd_jwt.vct = Some(format!("{base}/credentials/default"));
+        let mut ldp = profile("ldp_vc", "Verifiable Credential (Data Integrity)");
+        ldp.credential_definition = Some(CredentialDefinition {
+            context: Some(vec![VCDM_V2_CONTEXT.to_owned()]),
+            types: vec!["VerifiableCredential".to_owned()],
+        });
+        let mut mdoc = profile("mso_mdoc", "Mobile Document (mDL)");
+        mdoc.doctype = Some("org.iso.18013.5.1.mDL".to_owned());
+        let configurations = BTreeMap::from([
+            ("default".to_owned(), jwt),
+            ("default#credential-manager".to_owned(), sd_jwt),
+            ("default#ldp-vc".to_owned(), ldp),
+            ("default#mdoc".to_owned(), mdoc),
+        ]);
 
+        self.issuer_metadata(base.clone(), configurations)
+    }
+
+    fn issuer_metadata(
+        &self,
+        issuer: String,
+        configurations: BTreeMap<String, CredentialConfiguration>,
+    ) -> CredentialIssuerMetadata {
+        let base = &self.issuer_base_url;
         CredentialIssuerMetadata {
-            credential_issuer: base.clone(),
-            authorization_servers: vec![base.clone()],
+            credential_issuer: issuer.clone(),
+            authorization_servers: vec![issuer],
             display: vec![DisplayEntry::english(&self.issuer_display_name)],
             credential_endpoint: format!("{base}/v1/issuance/credential"),
             nonce_endpoint: format!("{base}/v1/issuance/nonce"),
@@ -808,11 +752,23 @@ impl SupportedFormats {
     }
 }
 
-fn tenant_configuration(
+/// Namespace used by Marty issuance for each supported mdoc family.
+/// Do not infer a namespace for custom document types.
+#[must_use]
+pub fn mdoc_namespace(credential_type: &str) -> Option<&'static str> {
+    if credential_type.starts_with("org.iso.18013.5.1.") {
+        Some("org.iso.18013.5.1")
+    } else if credential_type.starts_with("com.icao.dtc") {
+        Some("com.icao.dtc")
+    } else {
+        None
+    }
+}
+
+fn credential_configuration(
     format: &str,
     credential_type: &str,
     proof_types_supported: BTreeMap<String, ProofTypeMetadata>,
-    credential_definition: Option<CredentialDefinition>,
     credential_metadata: Option<CredentialMetadata>,
 ) -> CredentialConfiguration {
     let proof_types_supported = if format == "mso_mdoc" {
@@ -825,10 +781,14 @@ fn tenant_configuration(
         scope: credential_type.to_owned(),
         vct: None,
         doctype: None,
-        cryptographic_binding_methods_supported: default_binding_methods(),
-        credential_signing_alg_values_supported: default_jose_algorithms(),
+        cryptographic_binding_methods_supported: vec!["did:key".to_owned(), "jwk".to_owned()],
+        credential_signing_alg_values_supported: match format {
+            "mso_mdoc" => vec![(-7).into(), (-8).into()],
+            "ldp_vc" => vec!["eddsa-rdfc-2022".into()],
+            _ => vec!["ES256".into(), "EdDSA".into()],
+        },
         proof_types_supported,
-        credential_definition,
+        credential_definition: None,
         credential_metadata,
         claims: None,
         display: None,
@@ -854,10 +814,6 @@ fn proof_types_with_requirements(
             key_attestations_required: requirements,
         },
     )])
-}
-
-fn mdoc_algorithms() -> Vec<AlgorithmIdentifier> {
-    vec![(-7).into(), (-8).into()]
 }
 
 fn credential_metadata(
@@ -986,21 +942,6 @@ fn trimmed(value: &Option<String>) -> Option<&str> {
 
 fn default_proof_types() -> BTreeMap<String, ProofTypeMetadata> {
     proof_types_with_requirements(Some(KeyAttestationRequirements::default()))
-}
-
-fn default_binding_methods() -> Vec<String> {
-    vec!["did:key".to_owned(), "jwk".to_owned()]
-}
-
-fn default_jose_algorithms() -> Vec<AlgorithmIdentifier> {
-    vec!["ES256".into(), "EdDSA".into()]
-}
-
-fn display_metadata(name: &str) -> CredentialMetadata {
-    CredentialMetadata {
-        display: vec![DisplayEntry::english(name)],
-        claims: None,
-    }
 }
 
 fn python_style_title(value: &str) -> String {
@@ -1165,6 +1106,43 @@ mod tests {
         .collect();
 
         assert_eq!(mdoc_algorithms, [["ES256"], ["ES256"]]);
+    }
+
+    #[test]
+    fn discovery_matches_the_oid4vcgo_round_trip_fixture() {
+        // The same claim has a two-part path on an mdoc and a JSON member
+        // path on an SD-JWT. Only mdoc proofs require an attestation here.
+        let templates = ["org.iso.18013.5.1.mDL", "com.icao.dtc.1"].map(|doctype| {
+            serde_json::from_value(json!({
+                "credential_type": doctype,
+                "supported_formats": ["mso_mdoc", "dc+sd-jwt"],
+                "metadata": {
+                    "issuer_did": "did:web:tenant.example",
+                    "claims": [{"name": "family_name", "required": true}]
+                }
+            }))
+            .unwrap()
+        });
+        let plan = documents().plan_organization_issuer_metadata(
+            "org-a",
+            IssuerVariant::Default,
+            templates.into(),
+        );
+        let policies = plan
+            .proof_policy_requests()
+            .iter()
+            .map(|request| {
+                let policy = (request.credential_format == "mso_mdoc")
+                    .then(KeyAttestationRequirements::default);
+                (request.clone(), policy)
+            })
+            .collect();
+        let metadata = plan.build_with_attestation_policies(&policies).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/issuer_discovery_public.json"
+        ))
+        .unwrap();
+        assert_eq!(serde_json::to_value(metadata).unwrap(), expected);
     }
 
     #[test]

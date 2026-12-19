@@ -1,0 +1,47 @@
+{
+  "credential_issuer": "https://issuer.example/org/org-a",
+  "authorization_servers": ["https://issuer.example/org/org-a"],
+  "display": [{"name": "Example Issuer", "locale": "en-US"}],
+  "credential_endpoint": "https://issuer.example/v1/issuance/credential",
+  "nonce_endpoint": "https://issuer.example/v1/issuance/nonce",
+  "deferred_credential_endpoint": "https://issuer.example/v1/issuance/deferred-credential",
+  "notification_endpoint": "https://issuer.example/v1/issuance/notification",
+  "credential_configurations_supported": {
+    "com.icao.dtc.1#mdoc": {
+      "format": "mso_mdoc",
+      "scope": "com.icao.dtc.1",
+      "doctype": "com.icao.dtc.1",
+      "cryptographic_binding_methods_supported": ["did:key", "jwk"],
+      "credential_signing_alg_values_supported": [-7, -8],
+      "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": ["ES256"], "key_attestations_required": {}}},
+      "credential_metadata": {
+        "display": [{"name": "com.icao.dtc.1", "locale": "en-US"}],
+        "claims": [{"path": ["com.icao.dtc", "family_name"], "display": [{"name": "Family Name", "locale": "en-US"}], "mandatory": true}]
+      }
+    },
+    "com.icao.dtc.1#sd-jwt": {
+      "format": "dc+sd-jwt",
+      "scope": "com.icao.dtc.1",
+      "vct": "https://issuer.example/credentials/com.icao.dtc.1",
+      "cryptographic_binding_methods_supported": ["did:key", "jwk"],
+      "credential_signing_alg_values_supported": ["ES256", "EdDSA"],
+      "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": ["ES256", "EdDSA"]}},
+      "credential_metadata": {
+        "display": [{"name": "com.icao.dtc.1", "locale": "en-US"}],
+        "claims": [{"path": ["family_name"], "display": [{"name": "Family Name", "locale": "en-US"}], "mandatory": true}]
+      }
+    },
+    "org.iso.18013.5.1.mDL#mdoc": {
+      "format": "mso_mdoc",
+      "scope": "org.iso.18013.5.1.mDL",
+      "doctype": "org.iso.18013.5.1.mDL",
+      "cryptographic_binding_methods_supported": ["did:key", "jwk"],
+      "credential_signing_alg_values_supported": [-7, -8],
+      "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": ["ES256"], "key_attestations_required": {}}},
+      "credential_metadata": {
+        "display": [{"name": "org.iso.18013.5.1.mDL", "locale": "en-US"}],
+        "claims": [{"path": ["org.iso.18013.5.1", "family_name"], "display": [{"name": "Family Name", "locale": "en-US"}], "mandatory": true}]
+      }
+    }
+  }
+}

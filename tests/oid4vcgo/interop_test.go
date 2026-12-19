@@ -1,5 +1,5 @@
-// Package interop_test runs offline parity checks on Marty's signed fixtures.
-// No live keys, trust decisions, network handlers or issuer configuration.
+// Package interop_test runs offline parity checks on Marty's public fixtures.
+// No live keys, trust decisions, network handlers or production configuration.
 package interop_test
 
 import (
@@ -241,5 +241,31 @@ func TestOpenID4VPHandover(t *testing.T) {
 				t.Fatal("handover differs from the Marty transcript")
 			}
 		})
+	}
+}
+
+// The Rust discovery test requires the actual tenant builder to emit this
+// document. Require the released SDK to retain every field, including empty
+// attestation requirements, integer COSE algorithms and the mdoc namespaces.
+func TestIssuerDiscovery(t *testing.T) {
+	var raw json.RawMessage
+	fixture(t, walletFixtures+"issuer_discovery_public.json", &raw)
+	metadata, err := oid4vci.DecodeMetadata(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got any
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("issuer metadata changed during round trip: %s", encoded)
 	}
 }

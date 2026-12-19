@@ -1,0 +1,43 @@
+name: OID4VCgo interoperability
+on:
+  pull_request:
+    paths:
+      - .github/workflows/oid4vcgo-interop.yml
+      - tests/oid4vcgo/**
+      - tests/vectors/mdoc_presentation_signed_public.json
+      - tests/vectors/openid4vp_mdoc_handover.json
+      - marty-oid4vci/src/discovery.rs
+      - marty-oid4vci/tests/fixtures/issuer_discovery_public.json
+      - marty-oid4vci/tests/fixtures/remote_sd_jwt_wallet_public.json
+      - marty-oid4vci/tests/fixtures/sd_jwt_multi_digest_public.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  interop:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Compare issuer, presentation and handover fixtures
+        working-directory: tests/oid4vcgo
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go mod download
+          go mod verify
+          export GOPROXY=off
+          go mod tidy -diff
+          go vet -mod=readonly ./...
+          go test -mod=readonly -race -count=1 ./...
