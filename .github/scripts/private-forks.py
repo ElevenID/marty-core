@@ -147,6 +147,14 @@ def fetch(args: argparse.Namespace) -> None:
         check_context()
         require(bool(os.environ.get("PRIVATE_FORKS_READ_TOKEN")),
                 "Configure PRIVATE_FORKS_READ_TOKEN before enabling private forks")
+    targets = getattr(args, "target", None) or []
+    if targets:
+        require(args.command == "fetch" and not args.container,
+                "Target-scoped acquisition is only supported in host fetch mode")
+        require(len(targets) == len(set(targets)) and all(
+            re.fullmatch(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+", target)
+            for target in targets
+        ), "Use distinct named Cargo targets, not custom target files")
     manifests = args.manifest_path or ["Cargo.toml"]
     for manifest in manifests:
         require(Path(manifest).is_file(), "The requested Cargo manifest does not exist")
@@ -162,8 +170,10 @@ def fetch(args: argparse.Namespace) -> None:
                 command.extend(["--package", package])
             subprocess.run(command, env=env, check=True)
         for manifest in manifests:
-            subprocess.run(["cargo", "fetch", "--locked", "--manifest-path", manifest],
-                           env=env, check=True)
+            command = ["cargo", "fetch", "--locked", "--manifest-path", manifest]
+            for target in targets:
+                command.extend(["--target", target])
+            subprocess.run(command, env=env, check=True)
     finally:
         env.pop("PRIVATE_FORKS_READ_TOKEN", None)
         env.pop("PRIVATE_FORKS_TOKEN_FILE", None)
@@ -176,9 +186,12 @@ def main() -> None:
     parser.add_argument("operation", nargs="?")
     parser.add_argument("--manifest-path", action="append")
     parser.add_argument("--package", action="append")
+    parser.add_argument("--target", action="append", help="Limit host fetch to named Cargo targets; repeat as needed")
     parser.add_argument("--container", action="store_true")
     parser.add_argument("--token-file")
     args = parser.parse_args()
+    if args.target and args.command != "fetch":
+        parser.error("--target is only supported with fetch")
     if args.command == "credential":
         sys.stdout.write(credential_response(args.operation or "", sys.stdin.read(8192), dict(os.environ)))
     elif args.command == "check":
