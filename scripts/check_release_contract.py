@@ -318,6 +318,12 @@ PRIVATE_FORKS_FETCH_STEP = r"""      - name: Fetch private Rust dependencies
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python .github/scripts/private-forks.py fetch --target host-tuple --target wasm32-unknown-unknown"""
 
+PUBLIC_PKI_SEED_STEP = """      - name: Seed exact public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python -I scripts/ci_seed_public_pki.py"""
+
 WASM_SECURITY_PRODUCTION_STEP = """      - name: Check standalone browser production graph
         run: >-
           cargo check --locked -p marty-oid4vci
@@ -638,7 +644,11 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
                 f".github/workflows/ci.yml: {job} must enforce the exact private "
                 "fork authorization before credentials, caches, or test execution"
             )
-        if len(steps) < 5 or _normalized_step(steps[4]) != PRIVATE_FORKS_FETCH_STEP:
+        # The reviewed public-only seed is the sole optional step between
+        # pinned toolchain setup and the existing authenticated reader.
+        seeded = len(steps) > 4 and _normalized_step(steps[4]) == PUBLIC_PKI_SEED_STEP
+        fetch_index = 5 if seeded else 4
+        if len(steps) <= fetch_index or _normalized_step(steps[fetch_index]) != PRIVATE_FORKS_FETCH_STEP:
             errors.append(
                 f".github/workflows/ci.yml: {job} must use the exact fetch-only "
                 "private reader after authorization and toolchain setup"
@@ -672,6 +682,7 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
         )
         expected_run_commands = (
             *tuple(_step_run_commands(PRIVATE_FORKS_AUTHORIZATION_STEP)),
+            *(_step_run_commands(PUBLIC_PKI_SEED_STEP) if seeded else ()),
             *tuple(_step_run_commands(PRIVATE_FORKS_FETCH_STEP)),
             *WASM_SECURITY_TEST_COMMANDS[job],
         )

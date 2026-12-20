@@ -303,6 +303,29 @@ class NativeBuildCacheContractTests(unittest.TestCase):
                 )
                 self.assertTrue(any("exact private fork authorization" in error for error in errors))
 
+    def test_wasm_public_seed_is_exact_optional_and_before_private_reader(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        step = check_release_contract.PUBLIC_PKI_SEED_STEP
+        boundary = check_release_contract.PRIVATE_FORKS_FETCH_STEP
+        self.assertEqual(check_release_contract.check_wasm_security_cache_setup(workflow), [])
+        for name in ("oid4vci-wasm-security", "crypto-wasm-security"):
+            with self.subTest(job=name):
+                start = workflow.index(f"  {name}:\n")
+                original = step + "\n" + boundary
+                self.assertIn(original, workflow[start:])
+                for variant in (
+                    step.replace("        shell:", "        env:\n          PRIVATE_FORKS_READ_TOKEN: injected\n        shell:") + "\n" + boundary,
+                    step.replace("== 'true'", "== 'false'") + "\n" + boundary,
+                    step.replace("python -I", "python") + "\n" + boundary,
+                    boundary + "\n" + step,
+                    step + "\n" + step + "\n" + boundary,
+                ):
+                    candidate = workflow[:start] + workflow[start:].replace(original, variant, 1)
+                    self.assertTrue(check_release_contract.check_wasm_security_cache_setup(candidate))
+                # No seed remains an exact, safe fallback.
+                candidate = workflow[:start] + workflow[start:].replace(original, boundary, 1)
+                self.assertEqual(check_release_contract.check_wasm_security_cache_setup(candidate), [])
+
     def test_wasm_private_fork_fetch_requires_exact_host_and_browser_targets(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         boundary = check_release_contract.PRIVATE_FORKS_FETCH_STEP
