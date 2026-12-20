@@ -265,17 +265,23 @@ class PrivateForkAccessTests(unittest.TestCase):
                         private_forks.fetch(args)
                     run.assert_not_called()
 
-    def test_only_reviewed_host_jobs_use_target_scoped_fetch(self):
+    def test_only_reviewed_jobs_use_exact_target_scoped_fetches(self):
         workflow = (HELPER.parents[1] / "workflows/ci.yml").read_text()
         sections = re.split(r"(?m)^  ([a-z][a-z0-9-]+):\s*\n", workflow)
         scoped = {}
         for name, body in zip(sections[1::2], sections[2::2]):
             for line in body.splitlines():
-                if "private-forks.py fetch --target" in line:
+                if "private-forks.py fetch " in line and " --target " in line:
+                    self.assertNotIn(name, scoped)
                     scoped[name] = line.strip()
+        prefix = "run: python .github/scripts/private-forks.py fetch"
         self.assertEqual(scoped, {
-            name: "run: python .github/scripts/private-forks.py fetch --target host-tuple"
-            for name in ("kms-role-graphs", "affected-tests", "platform-tests")
+            **{name: prefix + " --target host-tuple"
+               for name in ("kms-role-graphs", "affected-tests", "platform-tests",
+                            "feature-matrix", "feature-combinations")},
+            "rust-lint-compat": prefix + " --manifest-path Cargo.toml --manifest-path examples/offline-chain-headless/Cargo.toml --target host-tuple",
+            **{name: prefix + " --target host-tuple --target wasm32-unknown-unknown"
+               for name in ("wasm-tests", "oid4vci-wasm-security", "crypto-wasm-security")},
         })
 
     def test_missing_reader_fails_before_cargo(self):
