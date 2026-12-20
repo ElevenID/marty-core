@@ -8,6 +8,13 @@ on:
       - 'scripts/benchmark_public_pki_fetch.py'
       - 'scripts/test_benchmark_public_pki_fetch.py'
   workflow_dispatch:
+    inputs:
+      toolchain:
+        description: Pinned Cargo toolchain to qualify
+        type: choice
+        required: true
+        options: ['1.95.0', '1.97.1']
+        default: '1.97.1'
 
 permissions:
   contents: read
@@ -21,6 +28,8 @@ jobs:
     name: Compare exact public Git acquisition
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    env:
+      BENCHMARK_TOOLCHAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.toolchain || '1.95.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,8 +39,8 @@ jobs:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ env.BENCHMARK_TOOLCHAIN }}
       - name: Verify benchmark helper
         run: python -m unittest discover -s scripts -p test_benchmark_public_pki_fetch.py
       - name: Compare frozen public-only fetches
-        run: python scripts/benchmark_public_pki_fetch.py
+        run: python scripts/benchmark_public_pki_fetch.py --toolchain "$BENCHMARK_TOOLCHAIN"
