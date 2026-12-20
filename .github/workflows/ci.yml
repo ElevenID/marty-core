@@ -254,6 +254,11 @@ jobs:
         with:
           toolchain: 1.97.1
           components: clippy
+      - name: Seed exact public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python -I scripts/ci_seed_public_pki.py
       - name: Fetch private Rust dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -343,6 +348,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
+      - name: Seed exact public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python -I scripts/ci_seed_public_pki.py
       - name: Fetch private Rust dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -558,6 +568,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
+      - name: Seed exact public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python -I scripts/ci_seed_public_pki.py
       - name: Fetch private Rust dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
