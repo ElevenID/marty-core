@@ -9,6 +9,7 @@ the candidate tests whether stable Cargo can use shallow exact-object DBs.
 
 from __future__ import annotations
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -28,9 +29,13 @@ LIMBO_PATH = "support/x509-limbo"
 SOURCE = f"git+{PKI_URL}?rev={PKI_REV}#{PKI_REV}"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 ROOT = Path(__file__).resolve().parents[1]
+TOOLCHAINS = ("1.95.0", "1.97.1")
+DEFAULT_TOOLCHAIN = "1.97.1"
 
 
-def public_environment(cargo_home: Path) -> dict[str, str]:
+def public_environment(cargo_home: Path, toolchain: str = DEFAULT_TOOLCHAIN) -> dict[str, str]:
+    if toolchain not in TOOLCHAINS:
+        raise ValueError("Unsupported benchmark Cargo toolchain")
     # Allow only non-secret runner settings required to resolve the pinned
     # toolchain. In particular no credentials, token helpers, URL rewriting,
     # pre-existing Cargo home, or Git object/config overrides are inherited.
@@ -41,7 +46,7 @@ def public_environment(cargo_home: Path) -> dict[str, str]:
     }
     env.update(
         CARGO_HOME=str(cargo_home),
-        RUSTUP_TOOLCHAIN="1.97.1",
+        RUSTUP_TOOLCHAIN=toolchain,
         CARGO_NET_GIT_FETCH_WITH_CLI="true",
         CARGO_TERM_COLOR="never",
         GIT_CONFIG_NOSYSTEM="1",
@@ -157,7 +162,7 @@ def git_bytes(home: Path) -> int:
     return sum(p.stat().st_size for p in (home / "git" / "db").rglob("*") if p.is_file())
 
 
-def benchmark(work: Path) -> dict:
+def benchmark(work: Path, toolchain: str = DEFAULT_TOOLCHAIN) -> dict:
     validate_lock(ROOT / "Cargo.lock", public_only=False)
     project = work / "probe"
     (project / "src").mkdir(parents=True)
@@ -168,7 +173,10 @@ def benchmark(work: Path) -> dict:
         'default-features = false, features = ["std"] }\n'
     )
     setup = work / "setup"
-    setup_env = public_environment(setup)
+    setup_env = public_environment(setup, toolchain)
+    version = run(["cargo", "--version"], setup_env, cwd=project).strip()
+    if not version.startswith(f"cargo {toolchain} "):
+        raise ValueError("Cargo version differs from selected toolchain")
     print("Generating one isolated public lockfile (not timed)", flush=True)
     run(["cargo", "generate-lockfile"], setup_env, cwd=project)
     lock = project / "Cargo.lock"
@@ -185,7 +193,7 @@ def benchmark(work: Path) -> dict:
 
     command = ["cargo", "fetch", "--locked", "--target", "host-tuple"]
     baseline = homes["baseline"]
-    base_env = public_environment(baseline)
+    base_env = public_environment(baseline, toolchain)
     print("Measuring cold locked Cargo acquisition", flush=True)
     start = time.monotonic()
     run(command, base_env, cwd=project)
@@ -197,7 +205,7 @@ def benchmark(work: Path) -> dict:
     baseline_bytes = git_bytes(baseline)
 
     candidate = homes["candidate"]
-    candidate_env = public_environment(candidate)
+    candidate_env = public_environment(candidate, toolchain)
     print(f"Measuring shallow acquisition in Cargo-created DB names: {names}", flush=True)
     start = time.monotonic()
     seed(candidate, names, candidate_env)
@@ -225,8 +233,11 @@ def benchmark(work: Path) -> dict:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--toolchain", choices=TOOLCHAINS, default=DEFAULT_TOOLCHAIN)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="public-pki-benchmark-") as temp:
-        result = benchmark(Path(temp))
+        result = benchmark(Path(temp), args.toolchain)
         report = json.dumps(result, indent=2)
         print(report, flush=True)
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

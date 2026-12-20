@@ -25,6 +25,14 @@ class PublicPkiFetchTests(unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_VALUE_0"], "")
         self.assertEqual(env["CARGO_HOME"], "/temporary/isolated")
 
+    def test_only_explicit_reviewed_toolchain_versions(self):
+        with patch.dict(os.environ, {"RUSTUP_TOOLCHAIN": "nightly"}):
+            for version in benchmark.TOOLCHAINS:
+                self.assertEqual(benchmark.public_environment(Path("/tmp"), version)["RUSTUP_TOOLCHAIN"], version)
+            self.assertEqual(benchmark.public_environment(Path("/tmp"))["RUSTUP_TOOLCHAIN"], "1.97.1")
+            with self.assertRaises(ValueError):
+                benchmark.public_environment(Path("/tmp"), "nightly")
+
     def test_lock_rejects_unreviewed_sources_and_revisions(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "Cargo.lock"
