@@ -303,6 +303,22 @@ class NativeBuildCacheContractTests(unittest.TestCase):
                 )
                 self.assertTrue(any("exact private fork authorization" in error for error in errors))
 
+    def test_wasm_private_fork_fetch_requires_exact_host_and_browser_targets(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        boundary = check_release_contract.PRIVATE_FORKS_FETCH_STEP
+        self.assertEqual(workflow.count(boundary), 3)
+        for changed in (
+            boundary.replace(" --target host-tuple", ""),
+            boundary.replace(" --target wasm32-unknown-unknown", ""),
+            boundary + " --target aarch64-unknown-linux-gnu",
+            boundary.replace("== 'true'", "== 'false'"),
+        ):
+            with self.subTest(changed=changed):
+                errors = check_release_contract.check_wasm_security_cache_setup(
+                    workflow.replace(boundary, changed)
+                )
+                self.assertTrue(any("exact fetch-only private reader" in error for error in errors))
+
     def test_wasm_private_fork_authorization_must_precede_fetch_and_cache(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"

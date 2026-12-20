@@ -316,7 +316,7 @@ PRIVATE_FORKS_FETCH_STEP = r"""      - name: Fetch private Rust dependencies
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch"""
+        run: python .github/scripts/private-forks.py fetch --target host-tuple --target wasm32-unknown-unknown"""
 
 WASM_SECURITY_PRODUCTION_STEP = """      - name: Check standalone browser production graph
         run: >-

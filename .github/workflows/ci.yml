@@ -260,7 +260,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch --manifest-path Cargo.toml --manifest-path examples/offline-chain-headless/Cargo.toml
+        run: python .github/scripts/private-forks.py fetch --manifest-path Cargo.toml --manifest-path examples/offline-chain-headless/Cargo.toml --target host-tuple
       - name: Cache Cargo inputs
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -734,7 +734,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
+        run: python .github/scripts/private-forks.py fetch --target host-tuple
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -874,7 +874,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
+        run: python .github/scripts/private-forks.py fetch --target host-tuple
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -1033,7 +1033,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
+        run: python .github/scripts/private-forks.py fetch --target host-tuple --target wasm32-unknown-unknown
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -1080,7 +1080,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
+        run: python .github/scripts/private-forks.py fetch --target host-tuple --target wasm32-unknown-unknown
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -1144,7 +1144,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch
+        run: python .github/scripts/private-forks.py fetch --target host-tuple --target wasm32-unknown-unknown
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
