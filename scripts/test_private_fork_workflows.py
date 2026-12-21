@@ -101,6 +101,36 @@ class PrivateForkWorkflowTests(unittest.TestCase):
                         self.assertIn("if: vars.PRIVATE_FORKS_ENABLED != 'true'", step, (file, name))
         self.assertIn("    if: vars.PRIVATE_FORKS_ENABLED != 'true'", jobs("warm-ci-caches.yml")["rust"])
 
+    def test_preflight_formatting_precedes_authenticated_fetch(self):
+        block = jobs("ci.yml")["preflight"]
+        steps = _workflow_step_blocks(block)
+        reader = next(i for i, step in enumerate(steps) if "secrets.PRIVATE_FORKS_READ_TOKEN" in step)
+        formatting = [i for i, step in enumerate(steps) if "run: cargo fmt " in step]
+        self.assertEqual(len(formatting), 2)
+        for index in formatting:
+            self.assertLess(index, reader)
+            self.assertIn("CARGO_NET_OFFLINE: 'true'", steps[index])
+
+    def test_private_compiler_cache_is_bounded_and_ephemeral(self):
+        block = jobs("ci.yml")["kms-role-graphs"]
+        steps = _workflow_step_blocks(block)
+        reader = next(i for i, step in enumerate(steps) if "secrets.PRIVATE_FORKS_READ_TOKEN" in step)
+        setup = next(i for i, step in enumerate(steps) if "ci_local_sccache.sh install" in step)
+        stats = next(i for i, step in enumerate(steps) if "ci_local_sccache.sh stats" in step)
+        self.assertLess(reader, setup)
+        self.assertLess(setup, stats)
+        self.assertIn("vars.PRIVATE_FORKS_ENABLED == 'true'", steps[setup])
+        self.assertIn("matrix.check == 'oid4vci' || matrix.check == 'public-key-graphs'", steps[setup])
+        self.assertNotIn("secrets.", steps[setup] + steps[stats])
+        self.assertIn("always() && steps.local-cache.outputs.enabled == 'true'", steps[stats])
+        self.assertNotIn("upload-artifact@", block)
+        script = (ROOT / "scripts/ci_local_sccache.sh").read_text()
+        for item in ("SCCACHE_GHA_ENABLED=false", "SCCACHE_CACHE_SIZE=1G",
+                     "SCCACHE_CONF=", "SCCACHE_DIR=", "sha256sum --check --status",
+                     "RUNNER_ENVIRONMENT", "PRIVATE_FORKS_READ_TOKEN"):
+            self.assertIn(item, script)
+        subprocess.run(["bash", "-n", str(ROOT / "scripts/ci_local_sccache.sh")], check=True)
+
     def test_manylinux_uses_prepared_sources_without_a_reader(self):
         for file, name in (("release.yml", "build-python-wheels"), ("release-wheel-preflight.yml", "python-aarch64")):
             block = jobs(file)[name]
