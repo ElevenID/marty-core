@@ -68,6 +68,29 @@ class PrivateForkWorkflowTests(unittest.TestCase):
             policy["required_workflows"],
         )
 
+    def test_release_wallet_defers_only_drafts(self):
+        workflow = (ROOT / ".github/workflows/mip-release-wallet.yml").read_text()
+        self.assertIn(
+            "  pull_request:\n    branches: [main]\n"
+            "    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]\n",
+            workflow,
+        )
+        self.assertIn('  push:\n    branches: ["release/**"]\n', workflow)
+        self.assertIn("  merge_group:\n    types: [checks_requested]\n", workflow)
+        self.assertIn("  workflow_dispatch:\n", workflow)
+        wallet = jobs("mip-release-wallet.yml")["release-wallet"]
+        self.assertIn(
+            "    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true "
+            "&& 'Deferred draft wallet qualification' || 'Final-Spec OID4VCI And Browser Wallet' }}\n",
+            wallet,
+        )
+        self.assertIn(
+            "    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true\n",
+            wallet,
+        )
+        self.assertIn("cargo test --locked -p marty-oid4vci -p marty-test-wallet", wallet)
+        self.assertIn("cargo check --locked -p marty-bindings", wallet)
+
     def test_cache_warming_uses_only_ubuntu(self):
         self.assertIn("os: [ubuntu-26.04]", jobs("warm-ci-caches.yml")["rust"])
 
