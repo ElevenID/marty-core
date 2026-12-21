@@ -801,6 +801,28 @@ class NativeBuildCacheContractTests(unittest.TestCase):
             sum("must install the pinned wasm-bindgen" in error for error in errors), 2
         )
 
+    def test_tool_installer_pin_rotation_is_single_source(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        import re
+        pins = set(re.findall(r"taiki-e/install-action@[0-9a-f]{40}", workflow))
+        self.assertEqual(len(pins), 1)
+        old = pins.pop()
+        new = "taiki-e/install-action@" + "a" * 40
+        self.assertNotEqual(old, new)
+        self.assertEqual(
+            check_release_contract.check_wasm_security_cache_setup(workflow.replace(old, new)), []
+        )
+        for candidate in (
+            workflow.replace(old, new, 1),  # preflight alone
+            workflow.replace(old, "taiki-e/install-action@main"),
+            workflow.replace(old, "unreviewed/install-action@" + "a" * 40),
+            workflow.replace("name: Install cargo-deny", "name: Other tool", 1),
+        ):
+            with self.subTest(candidate=candidate[:100]):
+                self.assertTrue(check_release_contract.check_wasm_security_cache_setup(candidate))
+
     def test_rejects_later_wasm_test_runner_replacement(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
