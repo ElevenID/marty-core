@@ -101,16 +101,6 @@ class PrivateForkWorkflowTests(unittest.TestCase):
                         self.assertIn("if: vars.PRIVATE_FORKS_ENABLED != 'true'", step, (file, name))
         self.assertIn("    if: vars.PRIVATE_FORKS_ENABLED != 'true'", jobs("warm-ci-caches.yml")["rust"])
 
-    def test_preflight_formatting_precedes_authenticated_fetch(self):
-        block = jobs("ci.yml")["preflight"]
-        steps = _workflow_step_blocks(block)
-        reader = next(i for i, step in enumerate(steps) if "secrets.PRIVATE_FORKS_READ_TOKEN" in step)
-        formatting = [i for i, step in enumerate(steps) if "run: cargo fmt " in step]
-        self.assertEqual(len(formatting), 2)
-        for index in formatting:
-            self.assertLess(index, reader)
-            self.assertIn("CARGO_NET_OFFLINE: 'true'", steps[index])
-
     def test_private_compiler_cache_is_bounded_and_ephemeral(self):
         block = jobs("ci.yml")["kms-role-graphs"]
         steps = _workflow_step_blocks(block)

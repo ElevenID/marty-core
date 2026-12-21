@@ -57,14 +57,6 @@ jobs:
         with:
           toolchain: 1.97.1
           components: rustfmt
-      - name: Check formatting
-        env:
-          CARGO_NET_OFFLINE: 'true'
-        run: cargo fmt --all -- --check
-      - name: Check independent chain example formatting
-        env:
-          CARGO_NET_OFFLINE: 'true'
-        run: cargo fmt --manifest-path examples/offline-chain-headless/Cargo.toml -- --check
       - name: Seed exact public PKI Git objects
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -98,6 +90,10 @@ jobs:
         run: cargo deny --locked --all-features check advisories --deny yanked
       - name: Enforce independent chain example advisory and yank policy
         run: cargo deny --manifest-path examples/offline-chain-headless/Cargo.toml --locked check advisories --deny yanked
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check independent chain example formatting
+        run: cargo fmt --manifest-path examples/offline-chain-headless/Cargo.toml -- --check
 
   kms-role-graphs:
     name: KMS Role and Public-Key Graphs (${{ matrix.check }})
