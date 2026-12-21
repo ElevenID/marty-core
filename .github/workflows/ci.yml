@@ -358,28 +358,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
-      - name: Seed exact public PKI Git objects
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: python -I scripts/ci_seed_public_pki.py
-      - name: Fetch private Rust dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python .github/scripts/private-forks.py fetch --target host-tuple
-      - name: Enable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.16.0
       - name: Select affected packages and reverse dependencies
         id: affected
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CARGO_NET_OFFLINE: 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -388,11 +372,29 @@ jobs:
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
              [[ "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]] &&
              [[ "$(git rev-parse --verify HEAD^1)" == "$BASE_SHA" ]] &&
-             [[ "$(git rev-parse --verify HEAD^2)" == "$HEAD_SHA" ]]; then
-            python scripts/ci_affected_packages.py --base "$BASE_SHA" --head "$GITHUB_SHA"
+             [[ "$(git rev-parse --verify HEAD^2)" == "$HEAD_SHA" ]] &&
+             python scripts/ci_affected_packages.py --base "$BASE_SHA" --head "$GITHUB_SHA"; then
+            :
           else
             printf '%s\n' 'all=true' 'packages=' 'has_packages=false' >> "$GITHUB_OUTPUT"
           fi
+      - name: Seed exact public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true' && (steps.affected.outputs.all != 'false' || (matrix.check == 'workspace' && steps.affected.outputs.has_packages != 'false') || (matrix.check == 'security-and-benchmarks' && (contains(steps.affected.outputs.packages, 'marty-crypto') || contains(steps.affected.outputs.packages, 'marty-verification') || contains(steps.affected.outputs.packages, 'marty-iso18013') || contains(steps.affected.outputs.packages, 'marty-bindings') || contains(steps.affected.outputs.packages, 'marty-didcomm') || contains(steps.affected.outputs.packages, 'marty-oid4vci'))))
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python -I scripts/ci_seed_public_pki.py
+      - name: Fetch private Rust dependencies
+        if: vars.PRIVATE_FORKS_ENABLED == 'true' && (steps.affected.outputs.all != 'false' || (matrix.check == 'workspace' && steps.affected.outputs.has_packages != 'false') || (matrix.check == 'security-and-benchmarks' && (contains(steps.affected.outputs.packages, 'marty-crypto') || contains(steps.affected.outputs.packages, 'marty-verification') || contains(steps.affected.outputs.packages, 'marty-iso18013') || contains(steps.affected.outputs.packages, 'marty-bindings') || contains(steps.affected.outputs.packages, 'marty-didcomm') || contains(steps.affected.outputs.packages, 'marty-oid4vci'))))
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python .github/scripts/private-forks.py fetch --target host-tuple
+      - name: Enable compiler cache
+        if: vars.PRIVATE_FORKS_ENABLED != 'true' && (steps.affected.outputs.all != 'false' || (matrix.check == 'workspace' && steps.affected.outputs.has_packages != 'false') || (matrix.check == 'security-and-benchmarks' && (contains(steps.affected.outputs.packages, 'marty-crypto') || contains(steps.affected.outputs.packages, 'marty-verification') || contains(steps.affected.outputs.packages, 'marty-iso18013') || contains(steps.affected.outputs.packages, 'marty-bindings') || contains(steps.affected.outputs.packages, 'marty-didcomm') || contains(steps.affected.outputs.packages, 'marty-oid4vci'))))
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        with:
+          version: v0.16.0
       - name: Test the workspace after root dependency changes
         if: matrix.check == 'workspace' && steps.affected.outputs.all == 'true'
         run: |
