@@ -153,6 +153,13 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.16.0
+      # Feature-switching tests can recompile identical units after Cargo evicts
+      # fingerprints. A bounded runner-local cache is not a shared source cache.
+      - name: Enable ephemeral private-mode compiler cache
+        id: local-cache
+        if: vars.PRIVATE_FORKS_ENABLED == 'true' && (matrix.check == 'oid4vci' || matrix.check == 'public-key-graphs')
+        shell: bash
+        run: bash scripts/ci_local_sccache.sh install
       - name: Verify OID4VCI role graphs and security boundaries
         if: matrix.check == 'oid4vci'
         shell: bash
@@ -230,6 +237,10 @@ jobs:
         env:
           MARTY_LIVE_KMS_SUITE: ${{ matrix.check }}
         run: bash scripts/test_remote_issuer_live_kms.sh "$MARTY_LIVE_KMS_SUITE"
+      - name: Report ephemeral compiler cache statistics
+        if: always() && steps.local-cache.outputs.enabled == 'true'
+        shell: bash
+        run: bash scripts/ci_local_sccache.sh stats
 
   rust-lint-compat:
     name: Rust Lint and Compatibility (${{ matrix.check }})

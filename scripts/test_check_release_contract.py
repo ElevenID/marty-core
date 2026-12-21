@@ -1403,6 +1403,7 @@ class CorePreflightSplitContractTests(unittest.TestCase):
                 "matrix.check == 'public-key-graphs' && github.event_name != 'pull_request'",
             "Prove signing and verification with disposable non-exportable OpenBao keys":
                 "matrix.check == 'live-signing' || matrix.check == 'live-verification'",
+            "Report ephemeral compiler cache statistics": "always() && steps.local-cache.outputs.enabled == 'true'",
         }
         actual_conditions = {}
         for step in steps:
