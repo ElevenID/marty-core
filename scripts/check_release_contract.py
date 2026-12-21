@@ -355,9 +355,7 @@ WASM_SECURITY_TEST_COMMANDS = {
         "-- --nocapture",
     ),
 }
-WASM_BINDGEN_INSTALLER_ACTION = (
-    "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39"
-)
+TOOL_INSTALLER_REPOSITORY = "taiki-e/install-action"
 WASM_BINDGEN_TOOL = "wasm-bindgen-cli@0.2.126"
 WASM_TEST_RUNNER_ENV = "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER"
 WASM_TEST_RUNNER = "wasm-bindgen-test-runner"
@@ -366,7 +364,6 @@ WASM_SECURITY_ACTIONS = (
     "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
     "dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4",
     "mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba",
-    WASM_BINDGEN_INSTALLER_ACTION,
 )
 WASM_SECURITY_ACTION_STEPS = (
     """      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -382,10 +379,6 @@ WASM_SECURITY_ACTION_STEPS = (
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.16.0""",
-    """      - name: Install wasm-bindgen test runner
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
-        with:
-          tool: wasm-bindgen-cli@0.2.126""",
 )
 WASM_SECURITY_JOB_PREAMBLES = {
     "oid4vci-wasm-security": """  oid4vci-wasm-security:
@@ -539,6 +532,28 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
         ]
         for index, match in enumerate(matches)
     }
+    # Use the existing preflight tool installer as the workflow's single pin.
+    # Routine action upgrades still need a full SHA, the same reviewed action
+    # repository and normal PR review. Keep the WASM tool and step contract exact.
+    installer_actions = [
+        action
+        for step in _workflow_step_blocks(blocks.get("preflight", ""))
+        if (action := _step_action_value(step)) is not None
+        and re.fullmatch(re.escape(TOOL_INSTALLER_REPOSITORY) + r"@[0-9a-f]{40}", action)
+        and _step_uses_action(step, action)
+        and "      - name: Install cargo-deny" in step.splitlines()
+    ]
+    installer_action = installer_actions[0] if len(installer_actions) == 1 else ""
+    if not installer_action:
+        errors.append(".github/workflows/ci.yml: preflight must provide one pinned tool installer")
+    expected_actions = (*WASM_SECURITY_ACTIONS, installer_action)
+    expected_action_steps = (
+        *WASM_SECURITY_ACTION_STEPS,
+        f"""      - name: Install wasm-bindgen test runner
+        uses: {installer_action}
+        with:
+          tool: {WASM_BINDGEN_TOOL}""",
+    )
     pinned_sccache = (
         "mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba"
     )
@@ -696,7 +711,7 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
             for step in steps
             if (action := _step_action_value(step)) is not None
         )
-        if observed_actions != WASM_SECURITY_ACTIONS:
+        if observed_actions != expected_actions:
             errors.append(
                 f".github/workflows/ci.yml: {job} must use its exact approved "
                 "action sequence"
@@ -706,7 +721,7 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
             for step in steps
             if _step_action_value(step) is not None
         )
-        if observed_action_steps != WASM_SECURITY_ACTION_STEPS:
+        if observed_action_steps != expected_action_steps:
             errors.append(
                 f".github/workflows/ci.yml: {job} must use its exact approved "
                 "action configuration"
@@ -739,7 +754,7 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
             (
                 index
                 for index, step in enumerate(steps)
-                if _step_uses_action(step, WASM_BINDGEN_INSTALLER_ACTION)
+                if installer_action and _step_uses_action(step, installer_action)
                 and _step_mapping_has_exact_value(
                     step, "with", "tool", WASM_BINDGEN_TOOL
                 )
