@@ -8,7 +8,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from check_release_contract import PRIVATE_DEPENDABOT_NATIVE_SKIP
+from check_release_contract import PROTECTED_QUALIFICATION_GUARD
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
@@ -91,7 +91,7 @@ class PreflightPolicyTests(unittest.TestCase):
                     "          (steps.affected.outputs.all == 'true' ||"
                 ))
 
-    def test_private_dependabot_prs_skip_only_native_workers(self) -> None:
+    def test_expensive_qualification_runs_on_protected_events(self) -> None:
         native_jobs = {
             "kms-role-graphs": "KMS_ROLE_GRAPHS",
             "rust-lint-compat": "RUST_LINT_COMPAT",
@@ -107,7 +107,7 @@ class PreflightPolicyTests(unittest.TestCase):
                     maxsplit=1,
                     flags=re.MULTILINE,
                 )[0]
-                self.assertIn(PRIVATE_DEPENDABOT_NATIVE_SKIP, block)
+                self.assertIn(PROTECTED_QUALIFICATION_GUARD, block)
                 self.assertIn("private-forks.py check", block)
                 self.assertIn(f'test "${result}" = success', self.gate)
         self.assertIn(
@@ -226,6 +226,14 @@ class PreflightPolicyTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=5,
             )
 
+        pr = {name: "skipped" for name in bindings}
+        pr.update(EVENT_NAME="pull_request", PREFLIGHT="success", AFFECTED_TESTS="success")
+        self.assertEqual(run(pr).returncode, 0)
+        for name in bindings:
+            for result in {"success", "failure", "cancelled", "skipped"} - {pr[name]}:
+                with self.subTest(pr_job=name, result=result):
+                    self.assertNotEqual(run(pr | {name: result}).returncode, 0)
+            self.assertNotEqual(run(successes | {"EVENT_NAME": "merge_group", name: "failure"}).returncode, 0)
         self.assertEqual(run(successes).returncode, 0)
         for name in bindings:
             rejected = ("success", "failure", "cancelled") if name == "AFFECTED_TESTS" else (

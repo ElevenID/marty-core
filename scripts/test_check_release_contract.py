@@ -1111,8 +1111,8 @@ class NativeBuildCacheContractTests(unittest.TestCase):
             encoding="utf-8"
         )
         assertions = (
-            '          test "$OID4VCI_WASM_SECURITY" = success\n'
-            '          test "$CRYPTO_WASM_SECURITY" = success\n'
+            '            test "$OID4VCI_WASM_SECURITY" = success\n'
+            '            test "$CRYPTO_WASM_SECURITY" = success\n'
         )
         self.assertEqual(workflow.count(assertions), 1)
         errors = check_release_contract.check_wasm_security_cache_setup(
@@ -1329,7 +1329,6 @@ class CorePreflightSplitContractTests(unittest.TestCase):
                 "cargo test --locked -p marty-secure-storage --features serde_json/arbitrary_precision,serde_json/raw_value --lib database::tests",
                 "cargo clippy --locked -p marty-oid4vci --no-default-features --lib -- -D warnings",
                 "cargo test --locked -p marty-oid4vci --no-default-features --lib",
-                "cargo test --locked -p marty-oid4vci --lib",
                 "cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,wallet --lib",
                 "cargo test --locked -p marty-oid4vci --test sd_jwt_wallet_verified_presentation --no-default-features --features kms-only,wallet",
                 "cargo test --locked -p marty-crypto --no-default-features --features signature-verification ed448_requires_explicit_verification_capability",
@@ -1378,7 +1377,7 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         self.assertIn("        run: cargo test --locked -p marty-oid4vci --benches --no-run", workflow)
         self.assertNotIn("cargo test --locked -p marty-oid4vci --bench ", workflow)
         for job in (kms, lint):
-            guard = check_release_contract.PRIVATE_DEPENDABOT_NATIVE_SKIP
+            guard = check_release_contract.PROTECTED_QUALIFICATION_GUARD
             self.assertEqual(job.count(guard), 1)
             self.assertNotIn("\n    if:", job.replace(guard, "", 1))
             self.assertNotIn("continue-on-error:", job)
@@ -1400,7 +1399,7 @@ class CorePreflightSplitContractTests(unittest.TestCase):
             "Enforce exact KMS role and public-key graphs": "matrix.check == 'public-key-graphs'",
             "Check KMS-only Python chain clocks": "matrix.check == 'public-key-graphs'",
             "Exercise CSCA and ephemeral-session verification":
-                "matrix.check == 'public-key-graphs' && github.event_name != 'pull_request'",
+                "matrix.check == 'public-key-graphs'",
             "Prove signing and verification with disposable non-exportable OpenBao keys":
                 "matrix.check == 'live-signing' || matrix.check == 'live-verification'",
             "Report ephemeral compiler cache statistics": "always() && steps.local-cache.outputs.enabled == 'true'",
@@ -1467,7 +1466,7 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         )
         self.assertIn(
             "      - name: Exercise CSCA and ephemeral-session verification\n"
-            "        if: matrix.check == 'public-key-graphs' && github.event_name != 'pull_request'\n"
+            "        if: matrix.check == 'public-key-graphs'\n"
             "        shell: bash\n"
             f"        run: env -u USE_ZK_MOCK {csca}\n",
             kms,
@@ -1484,17 +1483,8 @@ class CorePreflightSplitContractTests(unittest.TestCase):
         self.assertIn(r"grep -Eq '^test result: ok\. [1-9][0-9]* passed;'", protocol)
         self.assertNotIn("test_sign_zk_mdoc_with_signer_produces_zk_mdoc", workflow)
 
-        default_ordinary = "cargo test --locked -p marty-oid4vci --lib"
         default_full = "env -u USE_ZK_MOCK cargo test --locked -p marty-oid4vci"
-        self.assertIn(
-            '          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then\n'
-            f"            {default_ordinary}\n"
-            "          else\n"
-            "            # Include the integration tests once in the same default feature build.\n"
-            f"            {default_full}\n"
-            "          fi\n",
-            kms,
-        )
+        self.assertIn(f"          {default_full}\n", kms)
         self.assertEqual(workflow.count(f"{default_full}\n"), 1)
         self.assertNotIn("          cargo test --locked -p marty-oid4vci\n", protocol)
         gate = workflow.split("\n  ci-gate:\n", 1)[1]

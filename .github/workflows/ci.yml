@@ -100,10 +100,7 @@ jobs:
       actions: read
       contents: read
     name: KMS Role and Public-Key Graphs (${{ matrix.check }})
-    if: >-
-      vars.PRIVATE_FORKS_ENABLED != 'true' ||
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -188,12 +185,7 @@ jobs:
           cargo test --locked -p marty-secure-storage --features serde_json/arbitrary_precision,serde_json/raw_value --lib database::tests
           cargo clippy --locked -p marty-oid4vci --no-default-features --lib -- -D warnings
           cargo test --locked -p marty-oid4vci --no-default-features --lib
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            cargo test --locked -p marty-oid4vci --lib
-          else
-            # Include the integration tests once in the same default feature build.
-            env -u USE_ZK_MOCK cargo test --locked -p marty-oid4vci
-          fi
+          env -u USE_ZK_MOCK cargo test --locked -p marty-oid4vci
           cargo test --locked -p marty-oid4vci --no-default-features --features kms-only,wallet --lib
           cargo test --locked -p marty-oid4vci --test sd_jwt_wallet_verified_presentation --no-default-features --features kms-only,wallet
           cargo test --locked -p marty-crypto --no-default-features --features signature-verification ed448_requires_explicit_verification_capability
@@ -237,7 +229,7 @@ jobs:
         if: matrix.check == 'public-key-graphs'
         run: cargo test --locked -p marty-verification --no-default-features --features kms-only,python --lib bindings::chain::clock_tests
       - name: Exercise CSCA and ephemeral-session verification
-        if: matrix.check == 'public-key-graphs' && github.event_name != 'pull_request'
+        if: matrix.check == 'public-key-graphs'
         shell: bash
         run: env -u USE_ZK_MOCK cargo test --locked -p marty-verification --no-default-features --features csca,ephemeral-session-keys --lib
       - name: Prove signing and verification with disposable non-exportable OpenBao keys
@@ -253,10 +245,7 @@ jobs:
 
   rust-lint-compat:
     name: Rust Lint and Compatibility (${{ matrix.check }})
-    if: >-
-      vars.PRIVATE_FORKS_ENABLED != 'true' ||
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -419,7 +408,7 @@ jobs:
         if: matrix.check == 'workspace' && steps.affected.outputs.all == 'true'
         run: |
           cargo test --locked --workspace --exclude marty-zkp --exclude marty-bindings --features test-fixtures
-          # The required lint/compat job already runs the exact EUDI client test.
+          # The merge queue runs the EUDI client test in lint/compat.
           cargo test --locked -p marty-bindings --no-default-features
           cargo test --locked -p marty-zkp
       - name: Test affected packages first
@@ -470,10 +459,7 @@ jobs:
 
   zkp-native-security:
     name: Native ZKP Security Boundary
-    if: >-
-      vars.PRIVATE_FORKS_ENABLED != 'true' ||
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -495,25 +481,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
-      - name: Check whether the pull request affects Android prover inputs
-        id: android-scope
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          # Only the exact synthetic merge can justify skipping the cross-link.
-          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
-             [[ "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]] &&
-             [[ "$(git rev-parse --verify HEAD^1)" == "$BASE_SHA" ]] &&
-             [[ "$(git rev-parse --verify HEAD^2)" == "$HEAD_SHA" ]] &&
-             : > "$RUNNER_TEMP/android-scope" &&
-             GITHUB_OUTPUT="$RUNNER_TEMP/android-scope" python3 scripts/ci_affected_packages.py \
-               --base "$BASE_SHA" --head "$GITHUB_SHA" --check-package marty-zkp; then
-            cat "$RUNNER_TEMP/android-scope" >> "$GITHUB_OUTPUT"
-          fi
       - name: Fetch private Rust dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -563,13 +530,6 @@ jobs:
         run: |
           cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance round_trip_age_over_18
           cargo test --locked -p marty-zkp --no-default-features --features prover --test conformance prove_rejects_wrong_birth_date_witness
-      - name: Fetch public target inputs for offline Android cross-link
-        if: github.event_name == 'pull_request' && vars.PRIVATE_FORKS_ENABLED != 'true' && steps.android-scope.outputs.required != 'false'
-        run: cargo fetch --locked
-      - name: Cross-link the real prover for all packaged Android ABIs
-        if: github.event_name == 'pull_request' && steps.android-scope.outputs.required != 'false'
-        shell: bash
-        run: bash scripts/run_zkp_android_crosslink.sh
       - name: Reject mock cryptography in release builds
         shell: bash
         run: |
@@ -1111,10 +1071,7 @@ jobs:
 
   oid4vci-wasm-security:
     name: OID4VCI WASM Security
-    if: >-
-      vars.PRIVATE_FORKS_ENABLED != 'true' ||
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1180,10 +1137,7 @@ jobs:
 
   crypto-wasm-security:
     name: Crypto WASM Security
-    if: >-
-      vars.PRIVATE_FORKS_ENABLED != 'true' ||
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1277,13 +1231,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$PREFLIGHT" = success
-          test "$KMS_ROLE_GRAPHS" = success
-          test "$RUST_LINT_COMPAT" = success
-          test "$ZKP_NATIVE_SECURITY" = success
-          test "$OID4VCI_WASM_SECURITY" = success
-          test "$CRYPTO_WASM_SECURITY" = success
           if [ "$EVENT_NAME" = pull_request ]; then
             test "$AFFECTED_TESTS" = success
+            test "$KMS_ROLE_GRAPHS" = skipped
+            test "$RUST_LINT_COMPAT" = skipped
+            test "$ZKP_NATIVE_SECURITY" = skipped
+            test "$OID4VCI_WASM_SECURITY" = skipped
+            test "$CRYPTO_WASM_SECURITY" = skipped
             for result in "$PLATFORM_TESTS" "$SECURITY" "$FEATURE_MATRIX" \
               "$FEATURE_COMBINATIONS" "$PYTHON_TESTS" \
               "$PYTHON_CONFORMANCE" "$WASM_TESTS"; do
@@ -1291,6 +1245,11 @@ jobs:
             done
           else
             test "$AFFECTED_TESTS" = skipped
+            test "$KMS_ROLE_GRAPHS" = success
+            test "$RUST_LINT_COMPAT" = success
+            test "$ZKP_NATIVE_SECURITY" = success
+            test "$OID4VCI_WASM_SECURITY" = success
+            test "$CRYPTO_WASM_SECURITY" = success
             for result in "$PLATFORM_TESTS" "$SECURITY" "$FEATURE_MATRIX" \
               "$FEATURE_COMBINATIONS" "$PYTHON_TESTS" \
               "$PYTHON_CONFORMANCE" "$WASM_TESTS"; do
@@ -1347,4 +1306,9 @@ jobs:
               ...rows.slice(0, 10).map(row => [row.name, `${row.beforeJob}s`, `${row.queue}s`, `${row.run}s`]),
             ]).addRaw(`Longest observed runner wait: ${maxQueue}s. Completed job runner time: ${runnerSeconds}s.`);
             if (maxQueue > 300) core.warning(`Runner queue delay reached ${maxQueue}s.`);
+            if (context.eventName === 'pull_request' && rows.length) {
+              const elapsed = Math.max(...rows.map(row => row.beforeJob + row.queue + row.run));
+              core.summary.addRaw(` PR checks including queue time: ${elapsed}s (target <300s).`);
+              if (elapsed >= 300) core.warning(`PR feedback exceeded the five-minute budget (${elapsed}s).`);
+            }
             await core.summary.write();
