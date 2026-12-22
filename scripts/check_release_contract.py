@@ -422,14 +422,11 @@ WASM_SECURITY_TEST_STEPS = {
           cargo test --locked -p marty-crypto --target wasm32-unknown-unknown --no-default-features --features kdf,symmetric --test wasm_key_derivation -- --nocapture""",
     ),
 }
-CI_GATE_SHA256 = "50e5be8e33da30db39edfe8fab57059d2d566a27b214cf2aab484a17edcddee8"
-PRIVATE_DEPENDABOT_NATIVE_SKIP = """    if: >-
-      vars.PRIVATE_FORKS_ENABLED != 'true' ||
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.user.login != 'dependabot[bot]'
+CI_GATE_SHA256 = "deeb35795d352c66b977e858abce8949fa051be5b1a40cfde4c2ba054f5aca5c"
+PROTECTED_QUALIFICATION_GUARD = """    if: github.event_name != 'pull_request'
 """
 ZKP_NATIVE_SECURITY_JOB_SHA256 = (
-    "fc54282bc285df765acbd027bc81c15d99e15364b329476e17f73422f1d11223"
+    "090ba373078a9ba447db8b91fa53bee06cb05aa6b0c633ab8bd86d61eb03e875"
 )
 WASM_SECURITY_WORKFLOW_ENV = """env:
   CARGO_TERM_COLOR: always
@@ -607,7 +604,7 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
                 "mapping keys"
             )
             continue
-        wasm_block = block.replace(PRIVATE_DEPENDABOT_NATIVE_SKIP, "", 1)
+        wasm_block = block.replace(PROTECTED_QUALIFICATION_GUARD, "", 1)
         steps_header = wasm_block.find("    steps:")
         job_preamble = _normalized_step(
             wasm_block if steps_header < 0 else wasm_block[:steps_header]
@@ -630,10 +627,10 @@ def check_wasm_security_cache_setup(workflow_text: str | None = None) -> list[st
                 f".github/workflows/ci.yml: {job} must use its exact top-level "
                 "job mapping"
             )
-        if block.count(PRIVATE_DEPENDABOT_NATIVE_SKIP) != 1 or _job_has_key(wasm_block, "if"):
+        if block.count(PROTECTED_QUALIFICATION_GUARD) != 1 or _job_has_key(wasm_block, "if"):
             errors.append(
-                f".github/workflows/ci.yml: {job} must run unconditionally outside "
-                "private-mode Dependabot pull requests"
+                f".github/workflows/ci.yml: {job} must run unconditionally on "
+                "protected events"
             )
         if _job_has_key(block, "continue-on-error"):
             errors.append(
@@ -892,15 +889,15 @@ def check_zkp_native_security_tests(workflow_text: str | None = None) -> list[st
             ".github/workflows/ci.yml: zkp-native-security must use its exact "
             "approved native job mapping, environment, steps, and count assertions"
         )
-    native_block = block.replace(PRIVATE_DEPENDABOT_NATIVE_SKIP, "", 1)
+    native_block = block.replace(PROTECTED_QUALIFICATION_GUARD, "", 1)
     if (
-        block.count(PRIVATE_DEPENDABOT_NATIVE_SKIP) != 1
+        block.count(PROTECTED_QUALIFICATION_GUARD) != 1
         or "continue-on-error:" in block
         or re.search(r"^    if:", native_block, re.MULTILINE)
     ):
         errors.append(
             ".github/workflows/ci.yml: zkp-native-security must enforce native regression "
-            "test failures and skip only private-mode Dependabot pull requests"
+            "test failures and run on all protected events"
         )
     # Protected jobs run the cross-link on the required security runner.
     # Exact trailing steps preserve the link as a mandatory check after the audits.
