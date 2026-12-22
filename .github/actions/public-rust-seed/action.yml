@@ -1,0 +1,20 @@
+name: Restore public Rust objects
+description: Read Core's checked public fixture into a job-local sccache directory
+inputs:
+  token:
+    description: Read-only Actions token
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install pinned local compiler cache
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/ci_local_sccache.sh" install
+    - name: Restore compatible public objects
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        if [[ -n "${SCCACHE_DIR:-}" && -n "${RUSTC_WRAPPER:-}" ]]; then
+          timeout 35s python3 -I "$GITHUB_ACTION_PATH/seed.py" restore || echo "Using cold local cache"
+        fi
