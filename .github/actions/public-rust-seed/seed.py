@@ -76,6 +76,8 @@ def produce():
             subprocess.run(["cargo", *args], cwd=root, env=env, check=True, timeout=300)
 
         cargo("generate-lockfile")
+        resolved = tomllib.loads((root / "Cargo.lock").read_text())["package"]
+        print("Extra registry packages:", [p["name"] for p in resolved if "source" in p and p["name"] not in pins])
         validate(root / "Cargo.lock", pins)
         cargo("fetch", "--locked")
         for phase in ("cold", "warm"):
