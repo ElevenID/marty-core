@@ -96,6 +96,9 @@ jobs:
         run: cargo fmt --manifest-path examples/offline-chain-headless/Cargo.toml -- --check
 
   kms-role-graphs:
+    permissions:
+      actions: read
+      contents: read
     name: KMS Role and Public-Key Graphs (${{ matrix.check }})
     if: >-
       vars.PRIVATE_FORKS_ENABLED != 'true' ||
@@ -160,6 +163,12 @@ jobs:
         if: vars.PRIVATE_FORKS_ENABLED == 'true' && (matrix.check == 'oid4vci' || matrix.check == 'public-key-graphs')
         shell: bash
         run: bash scripts/ci_local_sccache.sh install
+      - name: Restore shared public compiler objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true' && steps.local-cache.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: timeout 35s python -I .github/actions/public-rust-seed/seed.py restore || echo "Using cold local cache"
       - name: Verify OID4VCI role graphs and security boundaries
         if: matrix.check == 'oid4vci'
         shell: bash

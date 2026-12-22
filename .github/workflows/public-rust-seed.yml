@@ -1,0 +1,52 @@
+name: Shared public Rust seed
+on:
+  pull_request:
+    paths:
+      - .github/workflows/public-rust-seed.yml
+      - .github/actions/public-rust-seed/**
+      - scripts/ci_local_sccache.sh
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/public-rust-seed.yml
+      - .github/actions/public-rust-seed/**
+      - scripts/ci_local_sccache.sh
+  schedule:
+    - cron: "14 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  seed:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    env:
+      SCCACHE_GHA_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/public-rust-seed/
+            /scripts/ci_local_sccache.sh
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.1
+      - name: Install local compiler cache
+        run: bash scripts/ci_local_sccache.sh install
+      - name: Verify public inputs and compare cold and warm builds
+        id: seed
+        run: |
+          cd .github/actions/public-rust-seed
+          python3 -m unittest -v test_seed
+          python3 -I seed.py produce
+      - name: Publish only the main branch fixture cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.seed.outputs.name }}
+          path: ${{ env.SCCACHE_DIR }}
+          if-no-files-found: error
+          retention-days: 10
+          compression-level: 0
