@@ -224,6 +224,7 @@ pub fn verify_mdoc_presentation_at(
         verification_time,
         None,
     )
+    .0
 }
 
 /// Governed presentation verification with an explicit verifier clock observation.
@@ -242,8 +243,11 @@ pub fn verify_mdoc_presentation_with_policy_at(
         verification_time,
         Some(policy),
     )
+    .0
 }
 
+// Keep the exact MSOs used for holder authentication private. Only a fully
+// successful presentation may supply documents to status preparation.
 fn verify_mdoc_presentation_inner(
     mdoc_bytes: &[u8],
     session_transcript_cbor: &[u8],
@@ -251,7 +255,10 @@ fn verify_mdoc_presentation_inner(
     pinned_issuer_certs_pem: &[String],
     verification_time: OffsetDateTime,
     policy: Option<&ResolvedCertificatePolicy>,
-) -> MdocPresentationVerificationResult {
+) -> (
+    MdocPresentationVerificationResult,
+    Option<Vec<AuthenticatedDocument>>,
+) {
     let issuer = verify_issuer_authentication_with_policy(
         mdoc_bytes,
         trusted_root_certs_pem,
@@ -276,11 +283,11 @@ fn verify_mdoc_presentation_inner(
         }
     }
 
-    MdocPresentationVerificationResult {
+    let authenticated =
+        issuer.signature_valid && issuer.issuer_trusted && device_authentication_valid;
+    let result = MdocPresentationVerificationResult {
         certificate_policy: policy
-            .filter(|_| {
-                issuer.signature_valid && issuer.issuer_trusted && device_authentication_valid
-            })
+            .filter(|_| authenticated)
             .map(|policy| policy.provenance().clone()),
         issuer_signature_valid: issuer.signature_valid,
         issuer_trusted: issuer.issuer_trusted,
@@ -291,7 +298,9 @@ fn verify_mdoc_presentation_inner(
         revocation_checked: false,
         not_revoked: None,
         error: (!errors.is_empty()).then(|| errors.join("; ")),
-    }
+    };
+    let documents = authenticated.then_some(issuer.authenticated_documents);
+    (result, documents)
 }
 
 /// Opaque authority for one exact MSO status reference. Only full issuer,
@@ -404,7 +413,7 @@ impl AuthenticatedMdocStatusRequest {
         if now < self.prepared_at || now >= self.valid_until {
             return Err("mdoc status authority is outside its validity window".into());
         }
-        let verified = verify_mdoc_presentation_inner(
+        let (_, documents) = verify_mdoc_presentation_inner(
             &self.presentation,
             &self.transcript,
             &self.roots,
@@ -412,10 +421,7 @@ impl AuthenticatedMdocStatusRequest {
             now,
             self.policy.as_ref(),
         );
-        if !verified.issuer_signature_valid
-            || !verified.issuer_trusted
-            || !verified.device_authentication_valid
-        {
+        if documents.is_none() {
             return Err("mdoc status authority no longer authenticates".into());
         }
         Ok(())
@@ -498,25 +504,15 @@ fn prepare_mdoc_status_requests_inner(
             return Err("mdoc status issuer chain exceeds resource limits".into());
         }
     }
-    let verified =
+    let (_, documents) =
         verify_mdoc_presentation_inner(presentation, transcript, roots, pins, now, policy);
-    if !verified.issuer_signature_valid
-        || !verified.issuer_trusted
-        || !verified.device_authentication_valid
-    {
-        return Err("mdoc status requires complete authenticated presentation".into());
-    }
-    let authenticated =
-        verify_issuer_authentication_with_policy(presentation, roots, pins, now, policy);
-    if !authenticated.signature_valid || !authenticated.issuer_trusted {
-        return Err("mdoc status issuer authentication failed".into());
-    }
+    let documents = documents.ok_or("mdoc status requires complete authenticated presentation")?;
     let presentation = std::sync::Arc::<[u8]>::from(presentation);
     let transcript = std::sync::Arc::<[u8]>::from(transcript);
     let roots_snapshot = std::sync::Arc::<[String]>::from(roots);
     let pins_snapshot = std::sync::Arc::<[String]>::from(pins);
     let mut requests = Vec::new();
-    for (document_index, document) in authenticated.authenticated_documents.iter().enumerate() {
+    for (document_index, document) in documents.iter().enumerate() {
         let references = authenticated_status_references(&document.mso)?;
         if references.is_empty() {
             continue;
