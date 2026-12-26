@@ -49,12 +49,12 @@ serde_json = { workspace = true }
 # Crypto and signing
 ssi-jwk.workspace = true
 sd-jwt-rs = { git = "https://github.com/ElevenID/sd-jwt-rust", rev = "dc4c70aff0e703e1dd16d4f44425965f0f53be17", default-features = false }
-jsonwebtoken = { version = "11.1", default-features = false }
+jsonwebtoken = { version = "12.0", default-features = false }
 
 # ISO 18013-5 mDoc
 isomdl = { workspace = true, optional = true }
 # Keep the published 0.3.0 floor for downstream consumers.
-coset = "0.3"
+coset = "0.4"
 ciborium = { workspace = true }
 
 # JWT and base64
