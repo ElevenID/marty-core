@@ -303,20 +303,120 @@ fn verify_mdoc_presentation_inner(
     (result, documents)
 }
 
+/// Private, immutable inputs from one complete issuer and device verification.
+/// A deserialized presentation result cannot create this authority.
+#[derive(Clone)]
+pub struct AuthenticatedMdocPresentation(std::sync::Arc<PresentationSource>);
+
+struct PresentationSource {
+    presentation: Vec<u8>,
+    transcript: Vec<u8>,
+    roots: Vec<String>,
+    pins: Vec<String>,
+    policy: Option<ResolvedCertificatePolicy>,
+    documents: Vec<AuthenticatedDocument>,
+    verified_at: OffsetDateTime,
+}
+
+impl std::fmt::Debug for AuthenticatedMdocPresentation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthenticatedMdocPresentation")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for AuthenticatedMdocPresentation {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.presentation == other.0.presentation
+            && self.0.transcript == other.0.transcript
+            && self.0.policy == other.0.policy
+            && self.0.roots == other.0.roots
+            && self.0.pins == other.0.pins
+            && self.0.verified_at == other.0.verified_at
+    }
+}
+
+impl AuthenticatedMdocPresentation {
+    /// Exact leaf authenticated for a single-document presentation.
+    #[must_use]
+    pub fn issuer_leaf_der(&self) -> Option<&[u8]> {
+        let [document] = self.0.documents.as_slice() else {
+            return None;
+        };
+        document.chain.first().map(Vec::as_slice)
+    }
+
+    /// Explicit null, unknown and malformed status declarations must never
+    /// collapse into absence through the typed MSO's optional status field.
+    #[must_use]
+    pub fn declares_status(&self) -> bool {
+        self.0.documents.iter().any(|document| {
+            let auth = &document.document.issuer_signed.issuer_auth;
+            let Some(payload) = auth.payload.as_ref() else {
+                return true;
+            };
+            let Ok(tagged) =
+                isomdl::cbor::from_slice::<isomdl::definitions::helpers::Tag24<CoseValue>>(payload)
+            else {
+                return true;
+            };
+            tagged.into_inner().as_map().is_none_or(|entries| {
+                entries
+                    .iter()
+                    .any(|(key, _)| key.as_text() == Some("status"))
+            })
+        })
+    }
+
+    /// Recheck every time-dependent condition on the same immutable signed
+    /// data. The owner must still check current governance and status evidence.
+    pub fn revalidate_at(&self, now: OffsetDateTime) -> Result<(), String> {
+        let source = &self.0;
+        if now < source.verified_at {
+            return Err("mdoc clock precedes authentication".into());
+        }
+        if let Some(policy) = &source.policy {
+            for document in &source.documents {
+                let validity = &document.mso.validity_info;
+                policy.validate_credential_validity_at(
+                    Some(validity.valid_from),
+                    Some(validity.valid_until),
+                    now,
+                )?;
+                policy.validate_credential_issued_at(Some(validity.signed), now)?;
+                let chain = policy.validate_chain_der_at(&document.chain, now)?;
+                if !chain.valid {
+                    return Err("mdoc certificate trust no longer valid".into());
+                }
+            }
+        } else {
+            // Legacy callers without a governed policy use the original
+            // validator, including its distinct direct-pin semantics.
+            let (_, documents) = verify_mdoc_presentation_inner(
+                &source.presentation,
+                &source.transcript,
+                &source.roots,
+                &source.pins,
+                now,
+                None,
+            );
+            if documents.is_none() {
+                return Err("mdoc status authority no longer authenticates".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Opaque authority for one exact MSO status reference. Only full issuer,
 /// governed certificate trust and holder authentication can construct this.
 /// This is not a revocation verdict or permission to fetch the reference URL.
 pub struct AuthenticatedMdocStatusRequest {
-    policy: Option<ResolvedCertificatePolicy>,
+    source: AuthenticatedMdocPresentation,
     reference: MdocStatusReference,
     status_authority_certificate_der: Vec<u8>,
     document_index: usize,
-    prepared_at: OffsetDateTime,
     valid_until: OffsetDateTime,
-    presentation: std::sync::Arc<[u8]>,
-    transcript: std::sync::Arc<[u8]>,
-    roots: std::sync::Arc<[String]>,
-    pins: std::sync::Arc<[String]>,
 }
 
 impl std::fmt::Debug for AuthenticatedMdocStatusRequest {
@@ -329,7 +429,7 @@ impl std::fmt::Debug for AuthenticatedMdocStatusRequest {
 impl AuthenticatedMdocStatusRequest {
     #[cfg(feature = "mdoc-status-verification")]
     pub(crate) fn certificate_policy(&self) -> Option<&ResolvedCertificatePolicy> {
-        self.policy.as_ref()
+        self.source.0.policy.as_ref()
     }
     #[must_use]
     pub fn reference(&self) -> &MdocStatusReference {
@@ -352,13 +452,14 @@ impl AuthenticatedMdocStatusRequest {
             hash.update((bytes.len() as u64).to_be_bytes());
             hash.update(bytes);
         }
+        let source = &self.source.0;
         let mut hash = Sha256::new();
-        hash.update(if self.policy.is_some() {
+        hash.update(if source.policy.is_some() {
             b"marty:authenticated-mdoc-status-source:v2"
         } else {
             b"marty:authenticated-mdoc-status-source:v1"
         });
-        if let Some(policy) = &self.policy {
+        if let Some(policy) = &source.policy {
             part(
                 &mut hash,
                 policy.provenance().profile.content_digest.as_bytes(),
@@ -366,8 +467,8 @@ impl AuthenticatedMdocStatusRequest {
             part(&mut hash, policy.provenance().policy_digest.as_bytes());
             part(&mut hash, policy.provenance().material_digest.as_bytes());
         }
-        part(&mut hash, &self.presentation);
-        part(&mut hash, &self.transcript);
+        part(&mut hash, &source.presentation);
+        part(&mut hash, &source.transcript);
         part(&mut hash, &(self.document_index as u64).to_be_bytes());
         part(&mut hash, &self.status_authority_certificate_der);
         match &self.reference {
@@ -384,12 +485,12 @@ impl AuthenticatedMdocStatusRequest {
                 part(&mut hash, identifier);
             }
         }
-        part(&mut hash, &(self.roots.len() as u64).to_be_bytes());
-        for root in self.roots.iter() {
+        part(&mut hash, &(source.roots.len() as u64).to_be_bytes());
+        for root in source.roots.iter() {
             part(&mut hash, root.as_bytes());
         }
-        part(&mut hash, &(self.pins.len() as u64).to_be_bytes());
-        for pin in self.pins.iter() {
+        part(&mut hash, &(source.pins.len() as u64).to_be_bytes());
+        for pin in source.pins.iter() {
             part(&mut hash, pin.as_bytes());
         }
         hash.finalize().into()
@@ -410,21 +511,10 @@ impl AuthenticatedMdocStatusRequest {
     /// obtain current owner/governance authorization. Frozen roots/pins do not
     /// detect subsequent owner removal or policy revision.
     pub fn revalidate_at(&self, now: OffsetDateTime) -> Result<(), String> {
-        if now < self.prepared_at || now >= self.valid_until {
+        if now >= self.valid_until {
             return Err("mdoc status authority is outside its validity window".into());
         }
-        let (_, documents) = verify_mdoc_presentation_inner(
-            &self.presentation,
-            &self.transcript,
-            &self.roots,
-            &self.pins,
-            now,
-            self.policy.as_ref(),
-        );
-        if documents.is_none() {
-            return Err("mdoc status authority no longer authenticates".into());
-        }
-        Ok(())
+        self.source.revalidate_at(now)
     }
 }
 
@@ -438,7 +528,11 @@ pub fn prepare_mdoc_status_requests_at(
     pins: &[String],
     now: OffsetDateTime,
 ) -> Result<Vec<AuthenticatedMdocStatusRequest>, String> {
-    prepare_mdoc_status_requests_inner(presentation, transcript, roots, pins, now, None)
+    let (_, proof) =
+        authenticate_bounded_mdoc(presentation, transcript, roots, pins, now, None, 8)?;
+    proof
+        .ok_or("mdoc status requires complete authenticated presentation")?
+        .prepare_status_requests()
 }
 
 pub fn prepare_mdoc_status_requests_with_policy_at(
@@ -448,24 +542,61 @@ pub fn prepare_mdoc_status_requests_with_policy_at(
     now: OffsetDateTime,
 ) -> Result<Vec<AuthenticatedMdocStatusRequest>, String> {
     policy.require_format("MDOC")?;
-    prepare_mdoc_status_requests_inner(
+    let (_, proof) = authenticate_bounded_mdoc(
         presentation,
         transcript,
         policy.roots_pem(),
         policy.pins_pem(),
         now,
         Some(policy),
+        8,
+    )?;
+    proof
+        .ok_or("mdoc status requires complete authenticated presentation")?
+        .prepare_status_requests()
+}
+
+/// Authenticate exactly one bounded presentation. The first return value
+/// preserves verifier diagnostics even on rejection. Only a successful proof
+/// can prepare status requests or revalidate the authenticated document.
+pub fn authenticate_single_mdoc_with_policy_at(
+    presentation: &[u8],
+    transcript: &[u8],
+    policy: &ResolvedCertificatePolicy,
+    now: OffsetDateTime,
+) -> Result<
+    (
+        MdocPresentationVerificationResult,
+        Option<AuthenticatedMdocPresentation>,
+    ),
+    String,
+> {
+    authenticate_bounded_mdoc(
+        presentation,
+        transcript,
+        policy.roots_pem(),
+        policy.pins_pem(),
+        now,
+        Some(policy),
+        1,
     )
 }
 
-fn prepare_mdoc_status_requests_inner(
+fn authenticate_bounded_mdoc(
     presentation: &[u8],
     transcript: &[u8],
     roots: &[String],
     pins: &[String],
     now: OffsetDateTime,
     policy: Option<&ResolvedCertificatePolicy>,
-) -> Result<Vec<AuthenticatedMdocStatusRequest>, String> {
+    max_documents: usize,
+) -> Result<
+    (
+        MdocPresentationVerificationResult,
+        Option<AuthenticatedMdocPresentation>,
+    ),
+    String,
+> {
     if presentation.len() > 2 * 1024 * 1024
         || transcript.len() > 64 * 1024
         || roots.len() > 32
@@ -483,7 +614,7 @@ fn prepare_mdoc_status_requests_inner(
         .documents
         .ok_or_else(|| "No mdoc documents".to_owned())?
         .into_inner();
-    if documents.len() > 8 {
+    if documents.len() > max_documents {
         return Err("Too many mdoc status documents".into());
     }
     for document in documents {
@@ -504,73 +635,75 @@ fn prepare_mdoc_status_requests_inner(
             return Err("mdoc status issuer chain exceeds resource limits".into());
         }
     }
-    let (_, documents) =
+    let (result, documents) =
         verify_mdoc_presentation_inner(presentation, transcript, roots, pins, now, policy);
-    let documents = documents.ok_or("mdoc status requires complete authenticated presentation")?;
-    let presentation = std::sync::Arc::<[u8]>::from(presentation);
-    let transcript = std::sync::Arc::<[u8]>::from(transcript);
-    let roots_snapshot = std::sync::Arc::<[String]>::from(roots);
-    let pins_snapshot = std::sync::Arc::<[String]>::from(pins);
-    let mut requests = Vec::new();
-    for (document_index, document) in documents.iter().enumerate() {
-        let references = authenticated_status_references(&document.mso)?;
-        if references.is_empty() {
-            continue;
-        }
-        let auth = &document.document.issuer_signed.issuer_auth;
-        let chains: Vec<_> = auth
-            .protected
-            .header
-            .rest
-            .iter()
-            .chain(auth.unprotected.rest.iter())
-            .filter(|(label, _)| label == &Label::Int(X5CHAIN_COSE_HEADER_LABEL))
-            .collect();
-        if chains.len() != 1 {
-            return Err("mdoc issuer chain is ambiguous".into());
-        }
-        let chain = certificate_chain_der(&chains[0].1).map_err(str::to_owned)?;
-        let mut document_deadline = document.mso.validity_info.valid_until;
-        for certificate in &chain {
-            document_deadline = document_deadline.min(certificate_deadline(certificate, now)?);
-        }
-        let mut selected_iaca = None;
-        for reference in references {
-            let delegated = match &reference {
-                MdocStatusReference::StatusList {
-                    certificate_der, ..
-                }
-                | MdocStatusReference::IdentifierList {
-                    certificate_der, ..
-                } => certificate_der,
-            };
-            let authority = if let Some(certificate) = delegated {
-                certificate.clone()
-            } else {
-                if selected_iaca.is_none() {
-                    selected_iaca = Some(select_mdoc_iaca_with_policy(&chain, roots, now, policy)?);
-                }
-                selected_iaca.as_ref().expect("selected above").clone()
-            };
-            let valid_until = document_deadline.min(certificate_deadline(&authority, now)?);
-            if now >= valid_until {
-                return Err("mdoc status authority expired".into());
+    let proof = documents.map(|documents| {
+        AuthenticatedMdocPresentation(std::sync::Arc::new(PresentationSource {
+            presentation: presentation.to_vec(),
+            transcript: transcript.to_vec(),
+            roots: roots.to_vec(),
+            pins: pins.to_vec(),
+            policy: policy.cloned(),
+            documents,
+            verified_at: now,
+        }))
+    });
+    Ok((result, proof))
+}
+
+impl AuthenticatedMdocPresentation {
+    /// Prepare sealed references from the exact documents used for holder
+    /// verification. This performs no network access or status authorization.
+    pub fn prepare_status_requests(&self) -> Result<Vec<AuthenticatedMdocStatusRequest>, String> {
+        let documents = &self.0.documents;
+        let roots = &self.0.roots;
+        let policy = self.0.policy.as_ref();
+        let now = self.0.verified_at;
+        let mut requests = Vec::new();
+        for (document_index, document) in documents.iter().enumerate() {
+            let references = authenticated_status_references(&document.mso)?;
+            if references.is_empty() {
+                continue;
             }
-            requests.push(AuthenticatedMdocStatusRequest {
-                policy: policy.cloned(),
-                reference,
-                status_authority_certificate_der: authority,
-                document_index,
-                prepared_at: now,
-                valid_until,
-                presentation: presentation.clone(),
-                transcript: transcript.clone(),
-                roots: roots_snapshot.clone(),
-                pins: pins_snapshot.clone(),
-            });
+            let chain = &document.chain;
+            let mut document_deadline = document.mso.validity_info.valid_until;
+            for certificate in chain {
+                document_deadline = document_deadline.min(certificate_deadline(certificate, now)?);
+            }
+            let mut selected_iaca = None;
+            for reference in references {
+                let delegated = match &reference {
+                    MdocStatusReference::StatusList {
+                        certificate_der, ..
+                    }
+                    | MdocStatusReference::IdentifierList {
+                        certificate_der, ..
+                    } => certificate_der,
+                };
+                let authority = if let Some(certificate) = delegated {
+                    certificate.clone()
+                } else {
+                    if selected_iaca.is_none() {
+                        selected_iaca =
+                            Some(select_mdoc_iaca_with_policy(chain, roots, now, policy)?);
+                    }
+                    selected_iaca.as_ref().expect("selected above").clone()
+                };
+                let valid_until = document_deadline.min(certificate_deadline(&authority, now)?);
+                if now >= valid_until {
+                    return Err("mdoc status authority expired".into());
+                }
+                requests.push(AuthenticatedMdocStatusRequest {
+                    source: self.clone(),
+                    reference,
+                    status_authority_certificate_der: authority,
+                    document_index,
+                    valid_until,
+                });
+            }
         }
+        Ok(requests)
     }
-    Ok(requests)
 }
 
 fn certificate_deadline(der: &[u8], now: OffsetDateTime) -> Result<OffsetDateTime, String> {
@@ -749,6 +882,7 @@ struct IssuerAuthenticationResult {
 }
 
 struct AuthenticatedDocument {
+    chain: Vec<Vec<u8>>,
     document: isomdl::definitions::device_response::Document,
     mso: Mso,
 }
@@ -944,7 +1078,11 @@ fn verify_issuer_authentication_with_policy(
                 ));
             }
         }
-        authenticated_documents.push(AuthenticatedDocument { document, mso });
+        authenticated_documents.push(AuthenticatedDocument {
+            document,
+            mso,
+            chain: certificate_chain,
+        });
     }
 
     IssuerAuthenticationResult {
