@@ -69,6 +69,15 @@ jobs:
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python .github/scripts/private-forks.py fetch --manifest-path Cargo.toml --manifest-path examples/offline-chain-headless/Cargo.toml
+      - name: Diagnose lock drift on the PR
+        if: failure() && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          RUSTC_WRAPPER: ''
+        run: |
+          cargo fmt --all -- --check || true
+          cargo fetch
+          git diff -- Cargo.lock
       - name: Install cargo-deny
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
         with:
