@@ -2050,8 +2050,8 @@ dependencies = [
  "ff 0.13.1",
  "generic-array",
  "group 0.13.0",
- "rand_core 0.6.4",
  "rand_core 0.10.1",
+ "rand_core 0.6.4",
  "subtle",
  "zeroize",
 ]
@@ -8690,7 +8690,6 @@ dependencies = [
  "ordered-stream",
  "serde",
  "serde_repr",
- "tracing",
  "uds_windows",
  "uuid",
  "windows-sys 0.101.0",

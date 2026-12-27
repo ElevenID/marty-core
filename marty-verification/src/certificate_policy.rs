@@ -1644,16 +1644,22 @@ mod tests {
             result.certificate_policy.as_ref(),
             Some(resolved.provenance())
         );
-        let (diagnostics, proof) =
-            crate::mdoc::authenticate_single_mdoc_with_policy_at(&bytes, &transcript, &resolved, now)
-                .unwrap();
+        let (diagnostics, proof) = crate::mdoc::authenticate_single_mdoc_with_policy_at(
+            &bytes,
+            &transcript,
+            &resolved,
+            now,
+        )
+        .unwrap();
         assert_eq!(diagnostics, result);
         let proof = proof.unwrap();
         assert!(proof.issuer_leaf_der().is_some());
         assert!(!proof.declares_status());
         assert!(proof.prepare_status_requests().unwrap().is_empty());
         assert!(proof.revalidate_at(now).is_ok());
-        assert!(proof.revalidate_at(now - time::Duration::seconds(1)).is_err());
+        assert!(proof
+            .revalidate_at(now - time::Duration::seconds(1))
+            .is_err());
         let expired = validity.valid_until + time::Duration::seconds(301);
         assert!(proof.revalidate_at(expired).is_err());
 

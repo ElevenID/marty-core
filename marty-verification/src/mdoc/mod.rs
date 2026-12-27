@@ -14,9 +14,9 @@ pub use status_token::{
 
 pub use authentication::{
     authenticate_single_mdoc_with_policy_at, disclosed_claims, parse_valid_device_response,
-    prepare_mdoc_status_requests_at, prepare_mdoc_status_requests_with_policy_at, verify_mdoc_issuer,
-    verify_mdoc_issuer_at, verify_mdoc_issuer_with_policy_at, verify_mdoc_presentation,
-    verify_mdoc_presentation_at, verify_mdoc_presentation_with_policy_at,
+    prepare_mdoc_status_requests_at, prepare_mdoc_status_requests_with_policy_at,
+    verify_mdoc_issuer, verify_mdoc_issuer_at, verify_mdoc_issuer_with_policy_at,
+    verify_mdoc_presentation, verify_mdoc_presentation_at, verify_mdoc_presentation_with_policy_at,
     AuthenticatedMdocPresentation, AuthenticatedMdocStatusRequest, MdocCertificateTrustFailure,
     MdocDocumentVerificationEvidence, MdocIssuerVerificationResult,
     MdocPresentationVerificationResult, MdocStatusReference,
