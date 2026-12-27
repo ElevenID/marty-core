@@ -1619,7 +1619,8 @@ mod tests {
         let mso: isomdl::definitions::helpers::Tag24<isomdl::definitions::Mso> =
             isomdl::cbor::from_slice(document.issuer_signed.issuer_auth.payload.as_ref().unwrap())
                 .unwrap();
-        let now = mso.into_inner().validity_info.valid_from + time::Duration::seconds(60);
+        let validity = mso.into_inner().validity_info;
+        let now = validity.valid_from + time::Duration::seconds(60);
         let mut document = profile(
             fixture["certificate_pem"].as_str().unwrap(),
             "PINNED_ISSUER",
@@ -1643,18 +1644,41 @@ mod tests {
             result.certificate_policy.as_ref(),
             Some(resolved.provenance())
         );
-        let wrong_transcript =
-            crate::mdoc::verify_mdoc_presentation_with_policy_at(&bytes, &[0x80], &resolved, now);
+        let (diagnostics, proof) = crate::mdoc::authenticate_single_mdoc_with_policy_at(
+            &bytes,
+            &transcript,
+            &resolved,
+            now,
+        )
+        .unwrap();
+        assert_eq!(diagnostics, result);
+        let proof = proof.unwrap();
+        assert!(proof.issuer_leaf_der().is_some());
+        assert!(!proof.declares_status());
+        assert!(proof.prepare_status_requests().unwrap().is_empty());
+        assert!(proof.revalidate_at(now).is_ok());
+        assert!(proof
+            .revalidate_at(now - time::Duration::seconds(1))
+            .is_err());
+        let expired = validity.valid_until + time::Duration::seconds(301);
+        assert!(proof.revalidate_at(expired).is_err());
+
+        let (wrong_transcript, rejected) =
+            crate::mdoc::authenticate_single_mdoc_with_policy_at(&bytes, &[0x80], &resolved, now)
+                .unwrap();
+        assert!(rejected.is_none());
         assert!(wrong_transcript.issuer_signature_valid && wrong_transcript.issuer_trusted);
         assert!(!wrong_transcript.device_authentication_valid);
         assert!(wrong_transcript.certificate_policy.is_none());
         document["allowed_algorithms"] = json!(["ES384"]);
-        let denied = crate::mdoc::verify_mdoc_presentation_with_policy_at(
+        let (denied, proof) = crate::mdoc::authenticate_single_mdoc_with_policy_at(
             &bytes,
             &transcript,
             &resolve(&document).unwrap(),
             now,
-        );
+        )
+        .unwrap();
+        assert!(proof.is_none());
         assert!(!denied.issuer_trusted);
         assert!(denied.certificate_policy.is_none());
     }
